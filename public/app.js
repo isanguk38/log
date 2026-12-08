@@ -404,7 +404,7 @@ function uploadDialog() {
     )
       .map(
         ([k, v]) =>
-          `<label>${v}<input name="map_${k}" value="${esc(c.mapping[k] || "")}"></label>`,
+          `<label>${v}<input name="map_${k}" value="${esc(c.mapping[k] || "")}" placeholder="미리보기 후 확인"></label>`,
       )
       .join(
         "",
@@ -465,12 +465,19 @@ async function preview(detect = false) {
     const data = await payload(detect);
     const result = await api(ep("preview"), data);
     if (!form.isConnected || revision !== previewRevision) return;
-    for (const [key, value] of Object.entries(result.mapping))
-      form.elements["map_" + key].value = value;
-    const mapped = Object.entries(result.mapping).filter(([, value]) => value);
+    const detected = [];
+    for (const [key, value] of Object.entries(result.mapping)) {
+      const input = form.elements["map_" + key];
+      input.value = value;
+      const extracted = result.rows.some((row) => key === "time"
+        ? row.ts || row.clock
+        : key === "message" ? !row.error && row.message : row[key]);
+      input.placeholder = extracted ? "자동 추출" : "샘플에서 감지되지 않음";
+      if (value || extracted) detected.push([key, value || "자동 추출"]);
+    }
     output.innerHTML =
       `<div class="preview-summary">${data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트${result.undated ? ` · 날짜 미확정 ${result.undated}개` : ""}${result.errors ? ` · 해석 실패 ${result.errors}개` : ""}</div>
-       <div class="detected-fields">${mapped.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
+       <div class="detected-fields">${detected.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
        <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${esc(eventTime(row, true))} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
     if (result.undated) {
       output.insertAdjacentHTML("beforeend", '<p class="footnote">날짜가 없는 로그는 전체 기간에서 검색할 수 있습니다.</p>');
