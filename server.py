@@ -1,5 +1,6 @@
 """Run with Python 3.10+: python server.py. No third-party dependencies."""
 import argparse
+import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import json
 import mimetypes
@@ -119,6 +120,7 @@ if __name__ == '__main__':
     cli.add_argument('--data', default=str(ROOT / 'data'))
     args = cli.parse_args()
     service = Service(args.data)
+    threading.Thread(target=service.warm, daemon=True).start()
     server = ThreadingHTTPServer(('127.0.0.1',args.port),handler(service))
     print(f'LOGSCOPE ready: http://127.0.0.1:{args.port}',flush=True)
     try: server.serve_forever()

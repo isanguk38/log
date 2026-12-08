@@ -6,7 +6,7 @@ import stat
 from threading import Lock
 from contextlib import nullcontext
 import base64
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -54,6 +54,8 @@ class Service:
         self.directory = Path(directory); self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / 'logscope.sqlite3'
         self.live_progress = {}
+        self.pattern_cache = {}
+        self.event_cache = OrderedDict(); self.cache_lock = Lock()
         self.progress_lock = Lock()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.registry = FileRegistry()
@@ -74,6 +76,7 @@ class Service:
             CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,profile TEXT,path TEXT,name TEXT,encoding TEXT,stored INTEGER DEFAULT 0,opened TEXT);
             CREATE INDEX IF NOT EXISTS label_profile ON labels(profile);
             CREATE INDEX IF NOT EXISTS event_template ON events(profile,template);
+            CREATE INDEX IF NOT EXISTS event_profile_order ON events(profile,ts,upload,line,id);
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,profile TEXT,kind TEXT,status TEXT,progress INTEGER,result TEXT,error TEXT,created TEXT);
             ''')
             if 'file' not in [r[1] for r in db.execute('PRAGMA table_info(uploads)')]:
@@ -584,8 +587,8 @@ class Service:
             where.append('l.label IS NOT NULL' if query['review'] == 'done' else 'l.label IS NULL')
         if query.get('template'):
             where.append('e.template = ?'); params.append(query['template'])
-        joins = """FROM events e JOIN uploads u ON e.upload=u.id LEFT JOIN labels l ON e.id=l.event
-                   LEFT JOIN predictions p ON p.event=e.id AND p.run=?"""
+        # Only join what a filter needs: each join is one lookup per event on large profiles.
+        joins = 'FROM events e' + (' JOIN uploads u ON e.upload=u.id' if query.get('source') else '')             + (' LEFT JOIN labels l ON e.id=l.event' if query.get('review') else '')             + ' LEFT JOIN predictions p ON p.event=e.id AND p.run=?'
         clause = ' WHERE ' + ' AND '.join(where)
         args = (run, *params)
         offset = max(0, int(query.get('offset', 0)))
@@ -593,15 +596,28 @@ class Service:
         # Severity first: problems surface before routine logs when asked.
         order = "CASE COALESCE(p.severity,'unknown') WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END," if query.get('sort') == 'severity' else ''
         with self.db() as db:
-            counts = {r[0]: r[1] for r in db.execute(f"SELECT COALESCE(p.severity,'unknown'), count(*) {joins}{clause} GROUP BY 1", args)}
-            buckets = defaultdict(Counter)
-            for t, severity, n in db.execute(f"SELECT substr(e.ts,1,16), COALESCE(p.severity,'unknown'), count(*) {joins}{clause} AND e.ts IS NOT NULL GROUP BY 1,2", args):
-                buckets[t][severity] = n
-            ids = [r[0] for r in db.execute(f'SELECT e.id {joins}{clause} ORDER BY {order} e.ts,e.upload,e.line LIMIT ? OFFSET ?', (*args, limit, offset))]
-            sources = [r[0] for r in db.execute('SELECT DISTINCT source FROM uploads WHERE profile=? ORDER BY 1', (profile,))]
+            # One ordered pass gives both the counts and every page; paging through it afterwards is instant.
+            key = (profile, self.stamp(db, profile, run), tuple(sorted((k, str(v)) for k, v in query.items() if k not in ('offset', 'limit'))))
+            with self.cache_lock:
+                cached = self.event_cache.get(key)
+                if cached: self.event_cache.move_to_end(key)
+            if not cached:
+                ordered, counts = [], Counter()
+                for event_id, severity in db.execute(f"SELECT e.id, COALESCE(p.severity,'unknown') {joins}{clause} ORDER BY {order} e.ts,e.upload,e.line", args):
+                    ordered.append(event_id); counts[severity] += 1
+                buckets = defaultdict(Counter)
+                for t, severity, n in db.execute(f"SELECT substr(e.ts,1,16), COALESCE(p.severity,'unknown'), count(*) {joins}{clause} AND e.ts IS NOT NULL GROUP BY 1,2", args):
+                    buckets[t][severity] = n
+                sources = [r[0] for r in db.execute('SELECT DISTINCT source FROM uploads WHERE profile=? ORDER BY 1', (profile,))]
+                cached = (ordered, dict(counts), [{'time': k, **v} for k, v in sorted(buckets.items())], sources)
+                with self.cache_lock:
+                    self.event_cache[key] = cached
+                    while len(self.event_cache) > 3: self.event_cache.popitem(last=False)
+        ordered, counts, buckets, sources = cached
+        ids = ordered[offset:offset + limit]
         found = self.rows_by_ids(profile, ids)
-        return {'total': sum(counts.values()), 'rows': [found[i] for i in ids if i in found], 'counts': counts,
-                'buckets': [{'time': k, **v} for k, v in sorted(buckets.items())], 'sources': sources, 'run': run}
+        return {'total': len(ordered), 'rows': [found[i] for i in ids if i in found], 'counts': counts,
+                'buckets': buckets, 'sources': sources, 'run': run}
 
     def label(self, profile, data):
         self.profile(profile)
@@ -750,9 +766,25 @@ class Service:
                     job.update(self.live_progress.get(job['id'], {}))
         return {'models': models, 'uploads': uploads, 'jobs': jobs, 'runs': runs}
 
+    @staticmethod
+    def stamp(db, profile, run):
+        # Changes whenever events, labels or the active run change, so cached query results can be reused safely.
+        return (run,) + tuple(db.execute('SELECT (SELECT count(*) FROM events WHERE profile=?), count(*), MAX(updated) FROM labels WHERE profile=?', (profile, profile)).fetchone())
+
+    def warm(self):
+        # Prepare the default results list and patterns at startup so the first visit is not a long wait.
+        for p in self.profiles():
+            for task in (lambda: self.events(p['id'], {'sort': 'severity'}), lambda: self.patterns(p['id'])):
+                try: task()
+                except Exception: pass
+
     def patterns(self, profile):
         run = self.profile(profile)['active_run']
         with self.db() as db:
+            # Grouping every event takes seconds on large profiles: reuse it until events, labels or the run change.
+            stamp = self.stamp(db, profile, run)
+            cached = self.pattern_cache.get(profile)
+            if cached and cached[0] == stamp: return cached[1]
             groups = db.execute("""SELECT e.template, COALESCE(p.severity,'unknown') severity, count(*) count,
                   MIN(e.ts) first, MAX(e.ts) last, count(l.label) reviewed,
                   MIN(printf('%s|%s|%09d', COALESCE(e.ts,''), e.upload, e.line)) k, e.id rep
@@ -766,6 +798,7 @@ class Service:
             event = rows.get(g['rep'])
             if event:
                 result.append({'template': g['template'], 'severity': g['severity'], 'count': g['count'], 'first': g['first'], 'last': g['last'], 'event': event, 'reviewed': g['reviewed']})
+        self.pattern_cache[profile] = (stamp, result)
         return result
 
     def flows(self, profile, identity):

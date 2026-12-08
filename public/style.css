@@ -1886,3 +1886,68 @@ pre.json { max-height: 260px; overflow: auto; font: 12px/1.5 var(--code-font); p
   .step-num { display: none; }
   .flow-facts { gap: 18px; }
 }
+
+/* ---------- usability pass: room for the log, steady controls ---------- */
+.page-heading { flex-wrap: wrap; gap: 12px; }
+.heading-tools { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.heading-tools .status-text { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46ch; }
+.heading-tools .text-button { padding-block: 4px; }
+
+/* The explorer fills the window so the log lines get the remaining height. */
+@media (min-width: 951px) {
+  .workspace-explorer { height: 100dvh; display: flex; flex-direction: column; padding-bottom: 10px; }
+  .workspace-explorer > * { flex: none; }
+  .workspace-explorer > .discover { flex: 1 1 auto; height: auto; min-height: 300px; }
+}
+.workspace-explorer .file-tabs { margin: 6px 0; }
+.file-query, #flow-query { gap: 6px; align-items: center; }
+.file-query input:not([type="checkbox"]), .file-query > .primary, #flow-query input, #flow-query select, #flow-query > .primary { height: 34px; box-sizing: border-box; padding-block: 0; }
+.time-range { align-items: center; }
+.time-range > span { padding-bottom: 0; }
+.time-range label, #flow-query label { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.file-meta { margin: 6px 0 0; gap: 12px; }
+.timeline { height: 42px; margin-top: 6px; }
+.discover { margin-top: 6px; }
+.viewer-head { min-height: 36px; padding: 4px 10px; }
+.viewer:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.line-detail { max-height: 30%; }
+.line-detail .section-title > div { gap: 2px; }
+.problem { padding: 6px 10px; }
+
+/* Flow tables: fixed columns, one line per row, full value on hover. */
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) 5.5em; gap: 8px; }
+.pair.api { grid-template-columns: minmax(0, 1fr) 5.5em; }
+.pair code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.pair b { margin-left: 0; text-align: right; }
+
+/* Recent files in the open dialog */
+.recent-paths { display: grid; gap: 4px; margin: 12px 0 4px; }
+.recent-paths > span { font-size: 12px; }
+.recent-path { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 10px; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 7px 10px; font-size: 13px; }
+.recent-path:hover { border-color: var(--cyan); }
+.recent-path span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px var(--code-font); }
+
+@media (max-width: 700px) {
+  .heading-tools { width: 100%; justify-content: space-between; }
+  .heading-tools .status-text { flex: 1; max-width: none; }
+  .time-range label { flex: 1 1 100%; }
+  .time-range label input { flex: 1; min-width: 0; }
+  .time-range > span { display: none; }
+  .pair { grid-template-columns: minmax(0, 1fr) 4.5em; }
+  .pair span { display: none; }
+  .pair code + span + code { grid-column: 1; }
+}
+@media (min-width: 951px) {
+  .flow-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
+/* Mobile: brand and profile on one row, menu as one scrollable row so labels never break mid-word. */
+@media (max-width: 700px) {
+  .sidebar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 12px; padding: 10px 12px 0; }
+  .sidebar .brand { margin: 0; font-size: 18px; }
+  .sidebar .profile-select { margin: 0; padding: 0; gap: 6px; }
+  .sidebar .profile-select label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .sidebar .profile-select select { min-width: 0; }
+  .sidebar nav { grid-column: 1 / -1; display: flex; gap: 2px; overflow-x: auto; margin: 8px -12px 0; padding: 0 12px; scrollbar-width: none; }
+  .sidebar .nav { flex: none; flex-direction: row; white-space: nowrap; font-size: 13px; padding: 8px 10px; }
+  .sidebar-help { grid-column: 1 / -1; display: flex; gap: 12px; margin: 2px 0 4px; }
+}

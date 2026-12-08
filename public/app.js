@@ -85,13 +85,52 @@ function highlight(text, query, regex = false) {
 }
 
 /* ---------- shell ---------- */
-let renderedKey;
+let renderedKey, viewerKey;
+// A re-render must not cost the user what they were typing, where they were focused or how far they had scrolled.
+function captureUi() {
+  const active = document.activeElement;
+  const dirty = [...app.querySelectorAll("form[id] [name][data-dirty]")].map((el) => ({ form: el.form.id, name: el.name, value: el.type === "checkbox" ? el.checked : el.value }));
+  let focus = null;
+  if (active && active !== document.body && app.contains(active)) {
+    if (active.form?.id && active.name) focus = { sel: `#${active.form.id} [name="${active.name}"]`, start: active.selectionStart, end: active.selectionEnd };
+    else if (active.id) focus = { sel: "#" + active.id };
+    else if (active.dataset.action) focus = { sel: `[data-action="${active.dataset.action}"]` + ["value", "id", "view", "dir", "index"].filter((k) => active.dataset[k] !== undefined).map((k) => `[data-${k}="${CSS.escape(active.dataset[k])}"]`).join("") };
+  }
+  const box = $("#viewer");
+  const viewer = box && vScrollTo === null && viewerKey === currentViewerKey() ? { first: vFirst(box), left: box.scrollLeft } : null;
+  return { dirty, focus, viewer };
+}
+function restoreUi({ dirty, focus, viewer }) {
+  for (const d of dirty) {
+    const el = app.querySelector(`#${d.form} [name="${d.name}"]`);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = d.value;
+    else el.value = d.value;
+    el.dataset.dirty = "1";
+  }
+  if (viewer && vScrollTo === null) {
+    vScrollTo = viewer.first;
+    vScrollLeft = viewer.left;
+  }
+  return () => {
+    const el = focus && app.querySelector(focus.sel);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    try {
+      if (focus.start !== undefined && focus.start !== null) el.setSelectionRange(focus.start, focus.end);
+    } catch {}
+  };
+}
+function clean() {
+  app.querySelectorAll("[data-dirty]").forEach((el) => delete el.dataset.dirty);
+}
 function render() {
   const key = s.profile?.id + s.view;
   const keepScroll = renderedKey === key;
   const oldTable = $(".table-scroll");
   const top = keepScroll ? oldTable?.scrollTop || 0 : 0;
   const focusedRow = document.activeElement?.closest("tr[data-id]")?.dataset.id;
+  const ui = keepScroll ? captureUi() : { dirty: [], focus: null, viewer: null };
   renderedKey = key;
   const navigation = Object.entries(views).map(([k, name]) =>
     `<button data-action="nav" data-view="${k}" class="nav ${s.view === k ? "active" : ""}" ${s.view === k ? 'aria-current="page"' : ""}>${name}</button>`).join("");
@@ -105,13 +144,15 @@ function render() {
     <div class="sidebar-help">${s.profile ? '<button class="text-button" data-action="manage-profile">프로필 관리</button>' : ""}<button class="text-button" data-action="help">사용 안내</button></div>
   </aside>
   <main><div class="content workspace workspace-${s.view}">
-    <section class="page-heading"><h1>${views[s.view]}</h1>${s.profile ? '<button class="primary" data-action="open">＋ 로그 열기</button>' : ""}</section>
-    ${s.profile ? statusStrip() : ""}
+    <section class="page-heading"><h1>${views[s.view]}</h1>${s.profile ? `<div class="heading-tools">${statusStrip()}<button class="primary" data-action="open">＋ 로그 열기</button></div>` : ""}</section>
     ${!s.profile ? welcome() : { explorer, flows, training, results, incidents }[s.view]()}
   </div></main><dialog id="modal" aria-labelledby="dialog-title"></dialog>`;
   $(".table-scroll")?.scrollTo(0, top);
   if (focusedRow) [...app.querySelectorAll("tr[data-id]")].find((r) => r.dataset.id === focusedRow)?.focus({ preventScroll: true });
+  const refocus = restoreUi(ui);
+  viewerKey = currentViewerKey();
   mountViewer();
+  refocus();
 }
 function jobStatus(job) {
   const status = { queued: "대기", running: "처리 중", succeeded: "완료", failed: "실패" }[job.status];
@@ -121,9 +162,10 @@ function jobStatus(job) {
 function statusStrip() {
   const job = s.overview.jobs.find((j) => ["running", "queued"].includes(j.status));
   const model = s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "모델 없음 · 기본 규칙으로 심각도 표시";
-  return `<div class="status-strip"><div><span class="dim">${job ? jobStatus(job) : model}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
+  return `<span class="status-text dim" role="status">${job ? jobStatus(job) : model}</span><button class="text-button" data-action="refresh">새로고침</button>`;
 }
 function welcome() {
+  if (s.profile && !s.filesLoaded) return '<p class="dim padded" role="status">열린 파일 불러오는 중…</p>';
   if (!s.profile)
     return `<section class="empty card"><h2>분석 프로필이 없습니다</h2><div><button class="primary" data-action="new-profile">프로필 만들기</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
   return `<section class="empty card"><h2>열린 로그가 없습니다</h2><p class="dim">파일 경로를 입력하면 가져오기 없이 바로 열고 검색합니다.</p><div><button class="primary" data-action="open">로그 열기</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
@@ -144,12 +186,12 @@ function explorer() {
   const sev = (k) => `<button type="button" class="severity-control ${k}" data-action="file-severity" data-value="${k}" aria-pressed="${s.severities.includes(k)}"><i></i>${labels[k]} <b>${s.ov ? num(counts[k]) : "…"}</b></button>`;
   return `${fileTabs()}
   <form id="file-query" class="query-bar file-query">
-    <input name="q" type="search" aria-label="로그 검색" placeholder="검색어 입력 후 Enter" value="${esc(s.q)}" autocomplete="off">
+    <input name="q" type="search" aria-label="로그 검색" placeholder="검색어 입력 후 Enter  ( / )" value="${esc(s.q)}" autocomplete="off" spellcheck="false">
     <label class="inline-check"><input type="checkbox" name="regex" ${s.regex ? "checked" : ""}> 정규식</label>
     <div class="time-range">
       <label>시작<input type="datetime-local" step="1" name="start" value="${esc(s.range.start || (f.first || "").slice(0, 19))}" ${f.kind ? "" : "disabled"}></label>
       <span aria-hidden="true">~</span>
-      <label>종료 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.range.end || "")}" placeholder="끝까지" ${f.kind ? "" : "disabled"}></label>
+      <label title="이 시각 직전까지 봅니다. 비우면 파일 끝까지">종료<input type="datetime-local" step="1" name="end" value="${esc(s.range.end || "")}" ${f.kind ? "" : "disabled"}></label>
     </div>
     <button class="primary" type="submit">적용</button>
     <button class="text-button" type="button" data-action="file-reset">초기화</button>
@@ -165,7 +207,7 @@ function explorer() {
     <section class="viewer-pane" aria-label="로그 내용">
       <div class="viewer-head">${viewerHead()}</div>
       <div id="viewer" class="viewer" tabindex="0" aria-label="로그 줄 목록"><div class="v-spacer"><div class="v-window"></div></div></div>
-      ${s.sel !== null ? `<div class="line-detail" id="line-detail"><div class="section-title"><h3>${num(s.sel + 1)}행</h3><div><button class="text-button" data-action="line-context" ${s.hits ? "" : "hidden"}>앞뒤 문맥 보기</button><button class="icon-button" data-action="line-close" aria-label="선택 해제">×</button></div></div><pre id="line-text"></pre></div>` : ""}
+      ${s.sel !== null ? `<div class="line-detail" id="line-detail"><div class="section-title"><h3>${num(s.sel + 1)}행</h3><div><button class="text-button" data-action="line-context" ${s.hits ? "" : "hidden"}>앞뒤 문맥 보기</button><button class="text-button" data-action="line-copy">복사</button><button class="icon-button" data-action="line-close" aria-label="선택 해제 (Esc)" title="선택 해제 (Esc)">×</button></div></div><pre id="line-text"></pre></div>` : ""}
     </section>
   </div>`;
 }
@@ -201,8 +243,10 @@ function viewerHead() {
 /* virtual list: only the visible lines exist in the DOM */
 const ROW = 22, MAX_SPACER = 8_000_000;
 const vcache = new Map();
-let vPending = new Set(), vScrollTo = null, vFetchTimer;
+let vPending = new Set(), vScrollTo = null, vScrollLeft = 0, vEnsure = null, vFetchTimer;
 const vRange = () => s.vrange || [0, currentFile()?.lines || 0];
+// Same key means the same list of lines, so its scroll position still applies.
+const currentViewerKey = () => [s.fileId, s.hits ? `${s.hits.label || s.q}|${s.hits.total}|${s.hits.hits[0]}` : "all", vRange().join("-")].join("|");
 function vCount() {
   if (s.hits) return s.hits.hits.length;
   const r = vRange();
@@ -235,10 +279,32 @@ function mountViewer() {
   box.addEventListener("scroll", drawViewer, { passive: true });
   if (vScrollTo !== null) {
     vScroll(box, vScrollTo);
+    box.scrollLeft = vScrollLeft;
     vScrollTo = null;
+    vScrollLeft = 0;
+  }
+  if (vEnsure !== null) {
+    // Keep the chosen line on screen when the detail panel takes space or the keyboard moves past the edge.
+    const index = s.hits ? s.hits.hits.indexOf(vEnsure) : vEnsure - vRange()[0];
+    const first = vFirst(box), visible = Math.max(1, Math.floor(box.clientHeight / ROW));
+    if (index >= 0 && (index < first || index >= first + visible)) vScroll(box, index < first ? index : index - visible + 1);
+    vEnsure = null;
   }
   drawViewer();
   showLineDetail();
+}
+function selectLine(line) {
+  if (line === null || line === undefined) return;
+  s.sel = line;
+  vEnsure = line;
+  render();
+}
+function moveSelection(step) {
+  const n = vCount();
+  if (!n) return;
+  const index = s.sel === null ? -1 : s.hits ? s.hits.hits.indexOf(s.sel) : s.sel - vRange()[0];
+  const next = index < 0 ? vFirst($("#viewer")) : Math.max(0, Math.min(n - 1, index + step));
+  selectLine(vLine(next));
 }
 function drawViewer() {
   const box = $("#viewer");
@@ -357,6 +423,7 @@ async function applyFileQuery() {
   await Promise.all([loadOverview(), runSearch()]);
 }
 async function selectFile(id) {
+  clean();
   s.fileId = id;
   s.range = { start: "", end: "" };
   s.base = "";
@@ -409,19 +476,19 @@ function flows() {
   const f = currentFile();
   const head = `${fileTabs()}<form id="flow-query" class="query-bar"><div class="time-range">
       <label>시작<input type="datetime-local" step="1" name="start" value="${esc(s.range.start || (f?.first || "").slice(0, 19))}" ${f?.kind ? "" : "disabled"}></label><span aria-hidden="true">~</span>
-      <label>종료 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.range.end)}" ${f?.kind ? "" : "disabled"}></label></div>
+      <label title="이 시각 직전까지 봅니다. 비우면 파일 끝까지">종료<input type="datetime-local" step="1" name="end" value="${esc(s.range.end)}" ${f?.kind ? "" : "disabled"}></label></div>
       ${s.flow?.identities.length ? `<label>연결 기준<select name="identity">${s.flow.identities.map((i) => `<option value="${esc(i.key)}" ${i.key === s.flow.identity ? "selected" : ""}>${esc(i.key)} · ${num(i.count)}</option>`).join("")}</select></label>` : ""}
       <button class="primary" type="submit">분석</button></form>`;
   if (s.flowLoading || !s.flow) return head + '<p class="dim padded" role="status">요청과 식별자를 찾는 중… 큰 파일은 십여 초 걸릴 수 있습니다.</p>';
   const fl = s.flow;
   if (!fl.requests) return head + '<section class="empty card"><h2>API 요청 로그를 찾지 못했습니다</h2><p class="dim">"GET /경로" 또는 Spring의 "processing GET request for [...]" 형식을 인식합니다.</p></section>';
-  const pair = (t) => `<div class="pair"><code>${esc(t.from)}</code><span aria-label="다음">→</span><code>${esc(t.to)}</code><b>${num(t.count)}회</b></div>`;
+  const pair = (t) => `<div class="pair" role="row"><code title="${esc(t.from)}">${esc(t.from)}</code><span aria-label="다음">→</span><code title="${esc(t.to)}">${esc(t.to)}</code><b>${num(t.count)}회</b></div>`;
   return `${head}
   <div class="flow-facts"><div><b>${num(fl.requests)}</b><span>API 요청</span></div><div><b>${num(fl.requests - fl.missing)}</b><span>${esc(fl.identity || "식별자")} 연결</span></div><div><b>${num(fl.total_flows)}</b><span>식별자 수</span></div></div>
   ${fl.identity ? "" : '<p class="info-banner">요청에 함께 기록된 사용자·세션 식별자가 없어 사용자별 흐름을 만들 수 없습니다. 아래는 전체 요청 순서입니다.</p>'}
   <div class="flow-grid">
     <section class="card"><div class="section-title"><h3>${fl.identity ? `같은 ${esc(fl.identity)}의 다음 호출` : "연속 호출"}</h3></div>${(fl.identity ? fl.transitions : fl.sequence).map(pair).join("") || '<p class="dim padded">연속 호출이 없습니다.</p>'}</section>
-    <section class="card"><div class="section-title"><h3>많이 호출된 API</h3></div>${fl.apis.map((a) => `<div class="pair"><code>${esc(a.api)}</code><b>${num(a.count)}회</b></div>`).join("")}</section>
+    <section class="card"><div class="section-title"><h3>많이 호출된 API</h3></div>${fl.apis.map((a) => `<div class="pair api" role="row"><code title="${esc(a.api)}">${esc(a.api)}</code><b>${num(a.count)}회</b></div>`).join("")}</section>
   </div>
   ${fl.flows.length ? `<section class="flow-list" aria-label="식별자별 호출 흐름"><div class="section-title"><h3>${esc(fl.identity)}별 호출 순서</h3><span class="dim">요청 많은 순 · 최대 200개</span></div>${fl.flows.map((g) =>
     `<details class="flow-card"><summary><b>${esc(g.identity)}</b><span class="dim">${esc(wall(g.first))} ~ ${esc(wall(g.last, false))}</span><span class="flow-count">${num(g.count)}개 요청${g.problems ? ` <em>문제 ${g.problems}</em>` : ""}</span></summary><ol class="flow-steps">${g.steps.map((st) =>
@@ -482,7 +549,7 @@ function training() {
 
   const reviewStep = `<div class="train-facts"><div><b>${num(s.profile.label_count)}</b><span>정답 이벤트</span></div><div><b>${s.overview.models.length}</b><span>모델 버전</span></div></div>
     <p class="dim">정상·경고·심각 각각 서로 다른 패턴 2개 이상이 필요합니다.</p>
-    <div class="review-list">${s.patterns.slice(0, 60).map((p) => `<div class="review-row"><div><code>${esc(p.template)}</code><small>${num(p.count)}건 · ${p.event.role === "evaluation" ? "평가용" : "학습용"} · ${p.event.label ? labels[p.event.label] : "미확정"}</small></div><div>${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${p.event.label === k ? "chosen" : ""}" data-action="pattern-label" data-id="${p.event.id}" data-value="${k}">${labels[k]}</button>`).join("")}</div></div>`).join("") || '<p class="dim">전처리한 로그가 없습니다.</p>'}</div>
+    <div class="review-list">${s.patterns.slice(0, 60).map((p) => `<div class="review-row"><div><code>${esc(p.template)}</code><small>${num(p.count)}건 · ${p.event.role === "evaluation" ? "평가용" : "학습용"} · ${p.event.label ? labels[p.event.label] : "미확정"}</small></div><div>${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${p.event.label === k ? "chosen" : ""}" data-action="pattern-label" data-id="${p.event.id}" data-value="${k}">${labels[k]}</button>`).join("")}</div></div>`).join("") || (patternsPending() ? '<p class="dim" role="status">패턴 불러오는 중…</p>' : '<p class="dim">전처리한 로그가 없습니다.</p>')}</div>
     ${s.patterns.length > 60 ? '<p class="dim">심각도 높은 순 60개 패턴 · 나머지는 발견된 패턴에서 검토하세요.</p>' : ""}
     ${s.patterns.some((p) => p.event.filename === "store-demo.jsonl") ? '<button class="secondary small" data-action="demo-labels">샘플의 예시 정답 적용</button>' : ""}`;
   const models = s.overview.models.map((m, i) => {
@@ -569,7 +636,7 @@ function results() {
   if (!Number(s.profile.event_count)) return `<section class="empty card"><h2>분류한 로그가 없습니다</h2><p class="dim">전처리 · 학습에서 로그를 전처리하면 심각도가 매겨집니다.</p><div><button class="primary" data-action="nav" data-view="training">전처리하러 가기</button></div></section>`;
   if (!s.result) return '<p class="dim" role="status">분류 결과를 불러오는 중…</p>';
   const r = s.result;
-  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${esc(eventTime(e))}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : e.clock ? "날짜 없음" : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlight(e.message, s.query.q)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${esc(eventTime(e))}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : e.clock ? "날짜 없음" : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlight(e.message, s.query.q)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${s.resultLoading ? '<span class="dim" role="status">갱신 중… </span>' : ""}${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
 function detail() {
   const e = s.selected;
@@ -581,8 +648,10 @@ function detail() {
   ${kv.length ? `<h4>추출된 키</h4><dl class="kv">${kv.map(([k, v]) => `<div><dt>${esc(k)}${e.origins?.[k] === "original" ? "" : ' <small class="dim">생성</small>'}</dt><dd>${esc(v === "" ? "(빈 값)" : v)}</dd></div>`).join("")}</dl>` : ""}
   <h4>원본 로그</h4><pre>${esc(e.raw)}</pre><h4>정답</h4><div class="label-buttons">${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${e.label === k ? "chosen" : ""}" data-action="label" data-value="${k}" data-id="${e.id}">${labels[k]}</button>`).join("")}</div><label class="check-label"><input id="label-scope" type="checkbox"> 같은 패턴 전체에 적용</label>${e.label ? `<button class="text-button" data-action="label" data-id="${e.id}" data-value="">정답 해제</button>` : ""}<h4>앞뒤 문맥 · 같은 파일</h4><div class="context">${s.context.map((c) => `<div class="${c.id === e.id ? "current" : ""}"><span>${date(c.ts)}</span><p>${esc(c.message)}</p></div>`).join("")}</div></div></aside>`;
 }
+const patternsPending = () => s.patternsLoading && !s.patternsReady;
 function incidents() {
   if (!Number(s.profile.event_count)) return results();
+  if (patternsPending()) return '<p class="dim padded" role="status">패턴 불러오는 중… 처음 한 번은 몇 초 걸릴 수 있습니다.</p>';
   return `<section class="pattern-list" aria-label="발견된 패턴">${s.patterns.map((p) =>
     `<article class="pattern-row"><div>${badge(p.severity)}</div><div class="pattern-description"><h2>${esc(p.template)}</h2><p>${esc(p.event.reason)}</p><span class="dim">${date(p.first, true)} ~ ${date(p.last, true)} · 검토 ${p.reviewed}/${p.count}</span></div><strong>${p.count.toLocaleString()}건</strong><div class="pattern-actions"><button class="secondary small" data-action="pattern" data-id="${p.event.id}">관련 로그</button><button class="text-button" data-action="select" data-id="${p.event.id}">분류 검토</button></div></article>`).join("") || '<p class="empty">발견된 패턴이 없습니다.</p>'}</section>`;
 }
@@ -595,30 +664,48 @@ async function refresh() {
   const needPatterns = ["incidents", "training"].includes(s.view) && Number(s.profile.event_count);
   const q = new URLSearchParams(Object.fromEntries(Object.entries(s.query).filter(([k, v]) => v && !k.endsWith("Local"))));
   q.set("offset", s.offset);
-  const [ps, files, o, r, p] = await Promise.all([
-    api("profiles"), api(ep("files")), api(ep("overview")),
+  // Events and patterns can take seconds on big profiles: show the screen first and fill them in when they arrive.
+  const slow = Promise.all([
     needEvents ? api(ep("events") + "?" + q) : Promise.resolve(s.result),
     needPatterns ? api(ep("patterns")) : Promise.resolve(s.patterns),
   ]);
+  slow.catch(() => {});
+  if (needEvents) s.resultLoading = true;
+  if (needPatterns) s.patternsLoading = true;
+  const [ps, files, o] = await Promise.all([api("profiles"), api(ep("files")), api(ep("overview"))]);
   if (rev !== refreshRev || s.profile?.id !== id) return;
   s.profiles = ps;
   s.profile = ps.find((x) => x.id === id);
   s.files = files;
+  s.filesLoaded = true;
   s.overview = o;
-  s.result = r;
-  s.patterns = p || [];
   if (!s.files.some((f) => f.id === s.fileId)) {
     s.fileId = s.files[0]?.id || null;
     s.ov = null;
     s.hits = null;
   }
-  if (s.selected && r) s.selected = r.rows.find((e) => e.id === s.selected.id) || s.selected;
   render();
-  if (s.fileId && !currentFile()?.done && !currentFile()?.missing) await waitIndexed();
-  if (rev !== refreshRev) return;
-  if (s.fileId && s.view === "explorer" && !s.ov && !s.ovLoading) loadOverview();
-  if (s.fileId && s.view === "flows" && !s.flow && !s.flowLoading) loadFlows();
-  if (s.fileId && s.view === "training" && !s.pre && !s.preLoading) loadPreview();
+  const fileWork = (async () => {
+    if (s.fileId && !currentFile()?.done && !currentFile()?.missing) await waitIndexed();
+    if (rev !== refreshRev) return;
+    if (s.fileId && s.view === "explorer" && !s.ov && !s.ovLoading) loadOverview();
+    if (s.fileId && s.view === "flows" && !s.flow && !s.flowLoading) loadFlows();
+    if (s.fileId && s.view === "training" && !s.pre && !s.preLoading) loadPreview();
+  })();
+  try {
+    const [r, p] = await slow;
+    if (rev !== refreshRev || s.profile?.id !== id) return;
+    s.result = r;
+    s.patterns = p || [];
+    if (needPatterns) s.patternsReady = true;
+    if (s.selected && r) s.selected = r.rows.find((e) => e.id === s.selected.id) || s.selected;
+  } finally {
+    if (rev === refreshRev) {
+      s.resultLoading = s.patternsLoading = false;
+      render();
+    }
+  }
+  await fileWork;
 }
 let refreshRev = 0;
 async function select(id) {
@@ -643,9 +730,27 @@ function modal(html) {
   $("#modal h2").id = "dialog-title";
   $("#modal").showModal();
 }
+const RECENT = "logscope.recent";
+const samePath = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
+function recentPaths() {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT)) || [];
+  } catch {
+    return [];
+  }
+}
+function rememberPath(path, encoding) {
+  const list = [{ path, encoding }, ...recentPaths().filter((r) => samePath(r.path) !== samePath(path))].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT, JSON.stringify(list));
+  } catch {}
+}
 function openDialog() {
+  const open = new Set(s.files.map((f) => samePath(f.path)));
+  const recent = recentPaths().filter((r) => !open.has(samePath(r.path)));
   modal(`<h2>로그 열기</h2><form id="open-form">
     <label>이 PC의 로그 파일 경로<input name="path" placeholder="C:\\logs\\catalina.out" spellcheck="false" autocomplete="off" autofocus></label>
+    ${recent.length ? `<div class="recent-paths" role="group" aria-label="최근 연 파일"><span class="dim">최근 연 파일</span>${recent.map((r) => `<button type="button" class="recent-path" data-action="open-recent" data-path="${esc(r.path)}" data-encoding="${esc(r.encoding)}" title="${esc(r.path)}"><b>${esc(r.path.split(/[\\/]/).pop())}</b><span>${esc(r.path)}</span></button>`).join("")}</div>` : ""}
     <div class="form-grid"><label>인코딩<select name="encoding"><option value="utf-8-sig">UTF-8</option><option value="cp949">CP949</option></select></label></div>
     <details class="mapping-details"><summary>경로 대신 파일 선택</summary><label class="drop-zone">텍스트·JSONL · 최대 2GiB · 데이터 폴더에 한 번 복사합니다<input id="open-file" name="file" type="file"></label></details>
     <div class="modal-actions"><button type="submit" class="primary">열기</button></div></form>`);
@@ -659,7 +764,10 @@ async function openFile(form) {
   const submit = form.querySelector("[type=submit]");
   submit.disabled = true;
   try {
-    if (path) info = await api(ep("open"), { path, encoding });
+    if (path) {
+      info = await api(ep("open"), { path, encoding });
+      rememberPath(path, encoding);
+    }
     else if (file) {
       if (file.size > 2 * 1024 ** 3) throw Error("최대 2GiB까지 지원합니다.");
       submit.textContent = "파일 복사 중…";
@@ -735,15 +843,17 @@ async function uploadCounts(upload) {
 
 /* ---------- events ---------- */
 function resetProfileState() {
-  Object.assign(s, { vrange: null, query: { sort: "severity" }, offset: 0, selected: null, context: [], patterns: [], result: null, files: [], fileId: null, ov: null, hits: null, flow: null, pre: null, sel: null, lastUpload: null, uploadCounts: null, countsFor: null });
+  Object.assign(s, { vrange: null, query: { sort: "severity" }, offset: 0, selected: null, context: [], patterns: [], patternsReady: false, filesLoaded: false, result: null, files: [], fileId: null, ov: null, hits: null, flow: null, pre: null, sel: null, lastUpload: null, uploadCounts: null, countsFor: null });
   vcache.clear();
 }
 app.addEventListener("click", async (event) => {
   const b = event.target.closest("[data-action]");
   const row = event.target.closest(".v-row");
   if (row && !b) {
-    s.sel = Number(row.dataset.line);
-    render();
+    // Dragging to copy part of a line must not be undone by a re-render.
+    if (String(window.getSelection())) return;
+    selectLine(Number(row.dataset.line));
+    $("#viewer")?.focus({ preventScroll: true });
     return;
   }
   if (!b || b.disabled) return;
@@ -802,6 +912,7 @@ app.addEventListener("click", async (event) => {
       return runSearch();
     }
     if (a === "file-reset") {
+      clean();
       s.range = { start: "", end: "" };
       s.q = "";
       s.regex = false;
@@ -811,6 +922,7 @@ app.addEventListener("click", async (event) => {
       return applyFileQuery();
     }
     if (a === "t-bar") {
+      clean();
       s.range = { start: b.dataset.start.slice(0, 19), end: b.dataset.end.slice(0, 19) };
       return applyFileQuery();
     }
@@ -830,6 +942,7 @@ app.addEventListener("click", async (event) => {
       return jumpTo(list[next]);
     }
     if (a === "clear-hits" || a === "line-context") {
+      if (a === "clear-hits") clean();
       const line = s.sel;
       s.hits = null;
       s.focusGroup = null;
@@ -842,9 +955,23 @@ app.addEventListener("click", async (event) => {
     }
     if (a === "line-close") {
       s.sel = null;
-      return render();
+      render();
+      return $("#viewer")?.focus({ preventScroll: true });
+    }
+    if (a === "line-copy") {
+      const row = vcache.get(s.sel);
+      if (!row) throw Error("줄을 불러온 뒤 다시 시도하세요.");
+      await navigator.clipboard.writeText(row.text);
+      return toast(num(s.sel + 1) + "행을 복사했습니다.");
+    }
+    if (a === "open-recent") {
+      const form = $("#open-form");
+      form.path.value = b.dataset.path;
+      form.encoding.value = b.dataset.encoding || "utf-8-sig";
+      return openFile(form);
     }
     if (a === "goto-line") {
+      clean();
       const line = Number(b.dataset.line);
       s.view = "explorer";
       s.hits = null;
@@ -891,6 +1018,7 @@ app.addEventListener("click", async (event) => {
     if (a === "nav") {
       s.view = b.dataset.view;
       s.selected = null;
+      render();
       return refresh();
     }
     if (a === "select") return select(b.dataset.id);
@@ -905,12 +1033,14 @@ app.addEventListener("click", async (event) => {
       return refresh();
     }
     if (a === "remove-filter") {
+      clean();
       const key = b.dataset.key;
       for (const name of key === "time" ? ["start", "end", "startLocal", "endLocal"] : [key]) delete s.query[name];
       s.offset = 0;
       return refresh();
     }
     if (a === "clear") {
+      clean();
       s.query = { sort: "severity" };
       s.offset = 0;
       s.selected = null;
@@ -922,6 +1052,7 @@ app.addEventListener("click", async (event) => {
       return refresh();
     }
     if (a === "bucket") {
+      clean();
       s.query.start = b.dataset.start;
       s.query.end = new Date(new Date(b.dataset.end).getTime() + 60000).toISOString();
       const local = (t) => new Date(new Date(t).getTime() + 32400000).toISOString().slice(0, 19);
@@ -967,6 +1098,7 @@ app.addEventListener("click", async (event) => {
 app.addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
+  form.querySelectorAll("[data-dirty]").forEach((el) => delete el.dataset.dirty);
   try {
     if (form.id === "profile-form") {
       const p = await api("profiles", { name: new FormData(form).get("name") });
@@ -1032,6 +1164,7 @@ app.addEventListener("change", async (event) => {
       await refresh();
     }
     if (t.id === "base-date") {
+      clean();
       s.base = t.value;
       s.files = s.files.map((f) => f);
       const info = await fileApi("state", { start: "", end: "" });
@@ -1069,12 +1202,36 @@ app.addEventListener("toggle", (event) => {
   if (event.target.id === "time-filters" && event.target.isConnected) timeFiltersOpen = event.target.open;
   if (event.target.id === "retrain" && event.target.isConnected) retrainOpen = event.target.open;
 }, true);
+app.addEventListener("input", (e) => {
+  if (e.target.form?.id && e.target.name) e.target.dataset.dirty = "1";
+});
 app.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches("tr[data-action]")) e.target.click();
-  if (e.target.id === "viewer" && s.hits && (e.key === "n" || e.key === "N")) {
+  if (e.target.id !== "viewer") return;
+  if (s.hits && (e.key === "n" || e.key === "N")) {
     e.preventDefault();
     app.querySelector(`[data-action="hit"][data-dir="${e.key === "n" ? 1 : -1}"]`)?.click();
   }
+  const step = { ArrowDown: 1, ArrowUp: -1, j: 1, k: -1 }[e.key];
+  if (step) {
+    e.preventDefault();
+    moveSelection(step);
+  }
+  if (e.key === "Escape" && s.sel !== null) {
+    e.preventDefault();
+    s.sel = null;
+    render();
+  }
+});
+// "/" jumps to the search box from anywhere outside a text field, like most log viewers.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || $("#modal")?.open) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  const box = app.querySelector('#file-query [name="q"], #filters [name="q"]');
+  if (!box) return;
+  e.preventDefault();
+  box.focus();
+  box.select();
 });
 window.addEventListener("resize", () => {
   if ($("#viewer")) mountViewer();
