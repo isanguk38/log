@@ -127,11 +127,16 @@ function render() {
     [...app.querySelectorAll("tr[data-id]")].find((row) => row.dataset.id === focusedRow)?.focus({ preventScroll: true });
 
 }
+function jobStatus(job) {
+  const status = { queued: "대기", running: "처리 중", succeeded: "완료", failed: "실패" }[job.status];
+  const count = Number.isInteger(job.processed) ? " · " + job.processed.toLocaleString() + "건" : "";
+  return (job.phase || status) + " · " + job.progress + "%" + count;
+}
 function statusStrip() {
   const job = s.overview.jobs.find((j) =>
     ["running", "queued"].includes(j.status),
   );
-  return `<div class="status-strip"><div><span class="dim">${job ? "작업 진행 " + job.progress + "%" : s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "미학습 · 기본 규칙 분석"}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
+  return `<div class="status-strip"><div><span class="dim">${job ? jobStatus(job) : s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "미학습 · 기본 규칙 분석"}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
 }
 function welcome() {
   const action = s.profile ? "upload" : "new-profile";
@@ -315,7 +320,7 @@ function training() {
           `<div class="review-row"><div><code>${esc(p.template)}</code><small>${p.count}건 · ${p.event.role === "evaluation" ? "평가용" : "학습용"} · ${p.event.label ? labels[p.event.label] : "미확정"}</small></div><div>${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${p.event.label === k ? "chosen" : ""}" data-action="pattern-label" data-id="${p.event.id}" data-value="${k}">${labels[k]}</button>`).join("")}</div></div>`,
       )
       .join("") || '<p class="padded dim">로그를 먼저 업로드하세요.</p>'
-  }</section><section class="card"><div class="section-title"><h3>백그라운드 작업</h3></div>${s.overview.jobs.map((j) => `<div class="job-row"><span>${{ upload: "업로드·파싱", training: "모델 학습", analysis: "재분석" }[j.kind]}</span><b class="${j.status === "failed" ? "error-text" : ""}">${{ queued: "대기", running: "처리 중", succeeded: "완료", failed: "실패" }[j.status]} · ${j.progress}%</b><span>${esc(j.error || (j.result ? JSON.parse(j.result).message || "처리가 완료되었습니다." : ""))}</span></div>`).join("") || '<p class="padded dim">작업 기록 없음</p>'}</section><section class="card"><div class="section-title"><h3>업로드 이력</h3></div>${s.overview.uploads.map((u) => `<div class="upload-row"><b>${esc(u.name)}</b><span>${esc(u.source)} · ${u.role === "evaluation" ? "평가용" : "학습용"}</span><span>${u.count}건 / 해석 실패 ${u.errors}건</span></div>`).join("") || '<p class="padded dim">파일 없음</p>'}</section>`;
+  }</section><section class="card"><div class="section-title"><h3>백그라운드 작업</h3></div>${s.overview.jobs.map((j) => `<div class="job-row"><span>${{ upload: "업로드·파싱", training: "모델 학습", analysis: "재분석" }[j.kind]}</span><b class="${j.status === "failed" ? "error-text" : ""}">${jobStatus(j)}</b><span>${esc(j.error || (j.result ? JSON.parse(j.result).message || "처리가 완료되었습니다." : ""))}</span></div>`).join("") || '<p class="padded dim">작업 기록 없음</p>'}</section><section class="card"><div class="section-title"><h3>업로드 이력</h3></div>${s.overview.uploads.map((u) => `<div class="upload-row"><b>${esc(u.name)}</b><span>${esc(u.source)} · ${u.role === "evaluation" ? "평가용" : "학습용"}</span><span>${u.count}건 / 해석 실패 ${u.errors}건</span></div>`).join("") || '<p class="padded dim">파일 없음</p>'}</section>`;
 }
 async function refresh() {
   if (!s.profile) return render();

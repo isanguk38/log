@@ -1,4 +1,5 @@
 import tempfile
+from threading import Lock
 from contextlib import nullcontext
 import base64
 from collections import Counter, defaultdict
@@ -21,6 +22,8 @@ class Service:
     def __init__(self, directory):
         self.directory = Path(directory); self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / 'logscope.sqlite3'
+        self.live_progress = {}
+        self.progress_lock = Lock()
         self.pool = ThreadPoolExecutor(max_workers=1)
         with self.db() as db:
             db.executescript('''
@@ -135,6 +138,15 @@ class Service:
         except Exception as error:
             with self.db() as db: db.execute("UPDATE jobs SET status='failed',error=? WHERE id=?", (str(error)[:1000], job))
 
+        finally:
+            with self.progress_lock:
+                self.live_progress.pop(job, None)
+
+    def report_progress(self, job, percent, phase, processed):
+        if job:
+            with self.progress_lock:
+                self.live_progress[job] = {'progress': percent, 'phase': phase, 'processed': processed}
+
     def progress(self, job, percent):
         with self.db() as db: db.execute("UPDATE jobs SET status='running',progress=? WHERE id=?", (percent, job))
 
@@ -163,12 +175,12 @@ class Service:
             import io
             return self.import_events(profile, data, config, digest.hexdigest(),
                                       lambda: io.TextIOWrapper(staged, encoding=config['encoding']),
-                                      cleanup=staged.close)
+                                      cleanup=staged.close, size=length)
         except BaseException:
             staged.close()
             raise
 
-    def import_events(self, profile, data, config, digest, open_lines, cleanup=lambda: None):
+    def import_events(self, profile, data, config, digest, open_lines, cleanup=lambda: None, size=None):
         def task(job):
             try:
                 with self.db() as db:
@@ -177,6 +189,7 @@ class Service:
                         return {'duplicate': True, 'upload': duplicate['id'], 'message': '동일한 파일이 이미 있습니다.'}
                 upload = uid()
                 count = errors = 0
+                self.report_progress(job, 1, "저장 중", 0)
                 with open_lines() as lines, self.db() as db:
                     db.execute('INSERT INTO uploads VALUES(?,?,?,?,?,?,?,?,?,?)',
                                (upload, profile, str(data.get('name', 'logs'))[:200], digest,
@@ -188,6 +201,9 @@ class Service:
                         for event in parse_lines(iter(lambda: lines.readline(1024 * 1024 + 1), '') if hasattr(lines, 'readline') else lines, config['mapping'], config['offset']):
                             count += 1
                             errors += bool(event['error'])
+                            if count % 1024 == 0:
+                                percent = min(49, 1 + 48 * lines.buffer.tell() // size) if size else 1
+                                self.report_progress(job, percent, "저장 중", count)
                             yield (uid(), profile, upload, event['ts'], event['line'], event['template'], dump(event))
                     db.executemany('INSERT INTO events VALUES(?,?,?,?,?,?,?)', records())
                     if not count:
@@ -300,7 +316,8 @@ class Service:
         return self.job(profile, 'training', task)
 
     def analyze(self, profile, model, job=None):
-        p = self.profile(profile); artifact = None
+        self.profile(profile)
+        artifact = None
         with self.db() as db:
             if model:
                 m = db.execute('SELECT artifact FROM models WHERE profile=? AND id=?', (profile, model)).fetchone()
@@ -310,8 +327,11 @@ class Service:
         with self.db() as db:
             count = db.execute('SELECT count(*) FROM events WHERE profile=?', (profile,)).fetchone()[0]
             db.execute('INSERT INTO runs VALUES(?,?,?,?,?)', (run, profile, model, now(), count))
+            self.report_progress(job, 50, "분류 중", 0)
             def predictions():
-                for record in db.execute('SELECT id,body FROM events WHERE profile=?', (profile,)):
+                for index, record in enumerate(db.execute('SELECT id,body FROM events WHERE profile=?', (profile,)), 1):
+                    if index % 1024 == 0:
+                        self.report_progress(job, min(99, 50 + 49 * index // count), "분류 중", index)
                     row = json.loads(record['body'])
                     if artifact and not row['error']:
                         severity, score, reason = predict(artifact, row)
@@ -330,10 +350,14 @@ class Service:
     def overview(self, profile):
         self.profile(profile)
         with self.db() as db:
-            models = [{k: row[k] for k in ('id','created','signature')} | {'metrics': json.loads(row['metrics'])} for row in db.execute('SELECT * FROM models WHERE profile=? ORDER BY created DESC', (profile,))]
+            models = [{k: row[k] for k in ('id','created','signature')} | {'metrics': json.loads(row['metrics'])} for row in db.execute('SELECT id,created,signature,metrics FROM models WHERE profile=? ORDER BY created DESC', (profile,))]
             uploads = [dict(r) for r in db.execute('SELECT * FROM uploads WHERE profile=? ORDER BY created DESC', (profile,))]
             jobs = [dict(r) for r in db.execute('SELECT * FROM jobs WHERE profile=? ORDER BY created DESC LIMIT 15', (profile,))]
             runs = [dict(r) for r in db.execute('SELECT * FROM runs WHERE profile=? ORDER BY created DESC LIMIT 20', (profile,))]
+        with self.progress_lock:
+            for job in jobs:
+                if job['status'] == 'running':
+                    job.update(self.live_progress.get(job['id'], {}))
         return {'models': models, 'uploads': uploads, 'jobs': jobs, 'runs': runs}
 
     def patterns(self, profile):
