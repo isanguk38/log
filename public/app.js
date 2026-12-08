@@ -88,22 +88,24 @@ function render() {
     flows: "API 호출 흐름",
     training: "학습 센터",
   };
-  const titles = {
-    explorer: "로그 속에서, 필요한 순간을 찾으세요.",
-    incidents: "반복되는 기록에서 패턴을 발견하세요.",
-    flows: "요청이 이어지는 흐름을 따라가세요.",
-    training: "정답이 쌓일수록, 내 서비스에 가까워집니다.",
-  };
-  app.innerHTML = `<aside class="sidebar"><a class="brand" href="/"><b class="logo">▥</b> LOG<span>SCOPE</span></a><div class="nav-caption">WORKSPACE</div><div class="profile-select"><label>분석 프로필<select id="profile">${s.profiles.map((p) => `<option value="${p.id}" ${p.id === s.profile?.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label><button data-action="new-profile" class="text-button">＋ 새 프로필</button></div><nav>${Object.entries(
-    names,
-  )
-    .map(
-      ([k, v], i) =>
-        `<button data-action="nav" data-view="${k}" class="nav ${s.view === k ? "active" : ""}"><span>${["⌕", "◈", "⌘", "✧"][i]}</span>${v}${k === "training" ? "<small>CPU</small>" : ""}</button>`,
-    )
-    .join(
-      "",
-    )}</nav><div class="side-note"><span class="eyebrow">YOUR DATA, YOUR MODEL</span><h3>서비스마다 다른 로그.<br>모델도 각각 다르게.</h3><p>정답을 검토하고 학습시키세요.<br>이 프로필에만 반영됩니다.</p><span class="local"><i></i> LOCAL WORKSPACE</span></div><div class="side-bottom"><b>L</b><div>로컬 분석가<small>데이터는 이 PC에 저장</small></div></div></aside><main><header><span>워크스페이스 <em>/</em> ${esc(s.profile?.name || "시작하기")}</span><div><span class="local-pill">외부 AI 전송 없음</span><button class="icon-button" data-action="help" aria-label="사용 안내">?</button></div></header><div class="content"><section class="page-heading"><div><span class="eyebrow cyan">PROFILE-BASED LOG INTELLIGENCE</span><h1>${titles[s.view]}</h1><p>시간으로 좁히고, 근거로 판단하세요. 원문은 언제나 함께 남습니다.</p></div><button class="primary" data-action="upload">＋ 로그 업로드</button></section>${s.profile ? statusStrip() : ""}${!s.profile ? welcome() : { explorer, incidents, flows, training }[s.view]()}<footer><span>LOGSCOPE <em>·</em> 로그를 읽는 더 나은 방법</span><span>표시 시각 Asia/Seoul · CPU 학습 · 로컬 저장</span></footer></div></main><dialog id="modal"></dialog>`;
+  const navigation = Object.entries(names).map(([key, name]) =>
+    `<button data-action="nav" data-view="${key}" class="nav ${s.view === key ? "active" : ""}" ${s.view === key ? 'aria-current="page"' : ""}>${name}</button>`
+  ).join("");
+  app.innerHTML = `<aside class="sidebar">
+    <a class="brand" href="/">LOG<span>SCOPE</span></a>
+    <div class="profile-select">
+      <label>분석 프로필<select id="profile" ${s.profiles.length ? "" : "disabled"}>${s.profiles.map((p) => `<option value="${p.id}" ${p.id === s.profile?.id ? "selected" : ""}>${esc(p.name)}</option>`).join("") || '<option>프로필 없음</option>'}</select></label>
+      <button data-action="new-profile" class="text-button">＋ 새 프로필</button>
+    </div>
+    <nav aria-label="분석 메뉴">${navigation}</nav>
+    <button class="text-button sidebar-help" data-action="help">사용 안내</button>
+  </aside>
+  <main><div class="content">
+    <section class="page-heading"><h1>${names[s.view]}</h1>${s.profile ? '<button class="primary" data-action="upload">＋ 로그 업로드</button>' : ""}</section>
+    ${s.profile ? statusStrip() : ""}
+    ${!s.profile ? welcome() : { explorer, incidents, flows, training }[s.view]()}
+  </div></main><dialog id="modal" aria-labelledby="dialog-title"></dialog>`;
+
 }
 function statusStrip() {
   const job = s.overview.jobs.find((j) =>
@@ -112,16 +114,18 @@ function statusStrip() {
   return `<div class="status-strip"><div><i class="status-dot"></i><b>${esc(s.profile.name)}</b><span class="dim">${Number(s.profile.event_count || 0).toLocaleString()}개 로그</span></div><div><span class="dim">${job ? "작업 진행 " + job.progress + "%" : s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "미학습 · 기본 규칙 분석"}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
 }
 function welcome() {
-  return `<section class="empty card"><div class="empty-icon">▥</div><h2>${s.profile ? "첫 로그를 넣어 시작하세요." : "서비스마다 독립된 분석 공간."}</h2><p>텍스트 로그와 JSON Lines를 지원합니다.<br>실제 파일이 없어도 샘플로 검색·분류·학습을 체험할 수 있어요.</p><div><button class="primary" data-action="demo">샘플 로그로 체험</button><button class="secondary" data-action="${s.profile ? "upload" : "new-profile"}">${s.profile ? "내 로그 업로드" : "첫 프로필 만들기"}</button></div><div class="empty-steps"><span>01 파일 업로드</span><span>02 시간·필드 확인</span><span>03 검색·분류·학습</span></div></section>`;
+  const action = s.profile ? "upload" : "new-profile";
+  return `<section class="empty card"><h2>${s.profile ? "업로드한 로그가 없습니다" : "분석 프로필이 없습니다"}</h2><div><button class="primary" data-action="${action}">${s.profile ? "로그 업로드" : "프로필 만들기"}</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
+
 }
 function stats() {
   const r = s.result;
-  return `<div class="stats"><div class="stat"><span>검색된 로그</span><b>${r.total.toLocaleString()}<small>EVENTS</small></b><p>현재 필터 기준</p></div>${Object.entries(
+  return `<div class="stats"><div class="stat"><span>검색된 로그</span><b>${r.total.toLocaleString()}</b></div>${Object.entries(
     labels,
   )
     .map(
       ([k, v]) =>
-        `<button class="stat ${k}" data-action="severity" data-value="${k}"><span><i></i>${v}</span><b>${(r.counts[k] || 0).toLocaleString()}</b><p>${k === "unknown" ? "검토가 필요한 기록" : k === "critical" ? "영향 범위를 확인하세요" : k === "warning" ? "확인이 필요한 기록" : "정상으로 분류된 기록"}</p></button>`,
+        `<button class="stat ${k}" data-action="severity" data-value="${k}" aria-pressed="${s.query.severity === k}"><span><i></i>${v}</span><b>${(r.counts[k] || 0).toLocaleString()}</b></button>`,
     )
     .join("")}</div>`;
 }
@@ -150,7 +154,7 @@ function chart() {
   return `<section class="card chart-card"><div class="section-title"><h3>발생 타임라인 <small>구간을 누르면 해당 시간으로 좁힙니다</small></h3><span class="dim">분 단위 집계</span></div><div class="chart">${bs.map((b) => `<button class="chart-bar" data-action="bucket" data-start="${b.time}:00Z" data-end="${b.last}:00Z" title="${date(b.time + ":00Z")}">${["normal", "unknown", "warning", "critical"].map((k) => `<i class="${k}" style="height:${(b[k] / max) * 100}%"></i>`).join("")}</button>`).join("")}</div><div class="chart-times"><span>${date(all[0].time + ":00Z", true)}</span><span>${date(all.at(-1).time + ":00Z", true)}</span></div></section>`;
 }
 function filters() {
-  return `<form id="filters" class="filters card"><div class="search-line"><label class="search"><span>⌕</span><input name="q" placeholder="메시지 키워드 검색…" value="${esc(s.query.q || "")}"></label><button class="primary">검색</button><button class="secondary" type="button" data-action="clear">초기화</button></div><div class="filter-grid"><label>시작 시각 · KST<input type="datetime-local" step="1" name="start" value="${esc(s.query.startLocal || "")}"></label><label>종료 시각 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.query.endLocal || "")}"></label><label>심각도<select name="severity"><option value="">전체 심각도</option>${Object.entries(
+  return `<form id="filters" class="filters card"><div class="search-line"><label class="search"><span>⌕</span><input name="q" aria-label="메시지 검색" placeholder="메시지 키워드 검색…" value="${esc(s.query.q || "")}"></label><button class="primary">검색</button><button class="secondary" type="button" data-action="clear">초기화</button></div><div class="filter-grid"><label>시작 시각 · KST<input type="datetime-local" step="1" name="start" value="${esc(s.query.startLocal || "")}"></label><label>종료 시각 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.query.endLocal || "")}"></label><label>심각도<select name="severity"><option value="">전체 심각도</option>${Object.entries(
     labels,
   )
     .map(
@@ -176,7 +180,7 @@ function filters() {
 function explorer() {
   if (!Number(s.profile.event_count)) return welcome();
   const r = s.result;
-  return `${stats()}${chart()}${filters()}<div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="section-title"><h3>로그 스트림 <small>${r.total.toLocaleString()}개 결과</small></h3><span class="dim">원본 레벨 ≠ 분석 심각도</span></div><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${esc(e.ts?.slice(0, 10) || "해석 실패")}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${esc(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total}</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+  return `${filters()}${stats()}${chart()}<div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="section-title"><h3>로그 <small>${r.total.toLocaleString()}개 결과</small></h3></div><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${esc(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total}</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
 function detail() {
   const e = s.selected;
@@ -239,7 +243,7 @@ function flows() {
   }`;
 }
 function training() {
-  return `<div class="training-grid"><section class="card train-action"><span class="eyebrow cyan">HUMAN-REVIEWED LEARNING</span><h2>새 로그는 더하고,<br>이전 학습은 이어가세요.</h2><p>기존 정답과 새 정답을 합쳐 새 모델을 만듭니다. 중복 패턴은 제한하고 예측을 정답으로 자동 사용하지 않습니다.</p><div class="train-facts"><div><b>${s.profile.label_count || 0}</b><span>확정 이벤트</span></div><div><b>${s.overview.models.length}</b><span>모델 버전</span></div></div><p class="dim">정상·경고·심각 각각 서로 다른 패턴 2개 이상 필요합니다. 평가용 파일은 학습에서 제외합니다.</p><button class="primary wide" data-action="train">✧ 확정 데이터로 학습 / 재학습</button><button class="secondary wide" data-action="demo-labels">샘플의 예시 정답 적용</button><p class="footnote">예시 정답은 store-demo.jsonl에만 적용합니다. 실제 서비스 로그는 직접 검토하세요.</p></section><section class="card"><div class="section-title"><h3>모델 버전</h3><span class="dim">${s.overview.models.length}개</span></div><div class="model-list">${
+  return `<div class="training-grid"><section class="card train-action"><h2>모델 학습</h2><div class="train-facts"><div><b>${s.profile.label_count || 0}</b><span>확정 이벤트</span></div><div><b>${s.overview.models.length}</b><span>모델 버전</span></div></div><p class="dim">정상·경고·심각 각각 서로 다른 패턴 2개 이상 필요합니다. 평가용 파일은 학습에서 제외합니다.</p><button class="primary wide" data-action="train">모델 학습 시작</button><button class="secondary wide" data-action="demo-labels">샘플의 예시 정답 적용</button><p class="footnote">예시 정답은 store-demo.jsonl에만 적용합니다. 실제 서비스 로그는 직접 검토하세요.</p></section><section class="card"><div class="section-title"><h3>모델 버전</h3><span class="dim">${s.overview.models.length}개</span></div><div class="model-list">${
     s.overview.models
       .map(
         (m, i) =>
@@ -320,6 +324,7 @@ async function select(id) {
 function modal(html) {
   $("#modal").innerHTML =
     `<div class="modal-content"><button class="modal-close icon-button" data-action="close-modal" aria-label="닫기">×</button>${html}</div>`;
+  $("#modal h2").id = "dialog-title";
   $("#modal").showModal();
 }
 function uploadDialog() {
@@ -493,7 +498,7 @@ app.addEventListener("click", async (event) => {
     }
     if (a === "help") {
       modal(
-        '<span class="eyebrow cyan">QUICK START</span><h2>업로드에서 학습까지</h2><ol class="help-list"><li>프로필을 만들고 로그를 업로드합니다.</li><li>필드와 시간대 미리보기를 확인합니다.</li><li>시간·키워드로 검색하고 로그를 선택합니다.</li><li>학습 센터에서 대표 패턴의 정답을 지정합니다.</li><li>학습 후 새 모델을 적용합니다.</li></ol><p class="dim">샘플 체험: 샘플 로그 → 학습 센터 → 예시 정답 적용 → 학습 → 버전 적용.</p><p class="dim">개인용 로컬 앱입니다. 기본 규칙과 모델 결과는 실제 장애 영향도와 다를 수 있습니다. 공유 서버용 인증 기능은 아직 없습니다.</p>',
+        '<h2>업로드에서 학습까지</h2><ol class="help-list"><li>프로필을 만들고 로그를 업로드합니다.</li><li>필드와 시간대 미리보기를 확인합니다.</li><li>시간·키워드로 검색하고 로그를 선택합니다.</li><li>학습 센터에서 대표 패턴의 정답을 지정합니다.</li><li>학습 후 새 모델을 적용합니다.</li></ol><p class="dim">샘플 체험: 샘플 로그 → 학습 센터 → 예시 정답 적용 → 학습 → 버전 적용.</p><p class="dim">개인용 로컬 앱입니다. 기본 규칙과 모델 결과는 실제 장애 영향도와 다를 수 있습니다. 공유 서버용 인증 기능은 아직 없습니다.</p>',
       );
       return;
     }
@@ -539,7 +544,7 @@ app.addEventListener("click", async (event) => {
       return;
     }
     if (a === "severity") {
-      s.query.severity = b.dataset.value;
+      s.query.severity = s.query.severity === b.dataset.value ? "" : b.dataset.value;
       s.offset = 0;
       await refresh();
       return;
@@ -694,5 +699,5 @@ try {
   await refresh();
 } catch (e) {
   app.innerHTML =
-    '<div class="boot">서버 연결을 확인하세요.<br>' + esc(e.message) + "</div>";
+    '<div class="boot"><h1>서버에 연결할 수 없습니다</h1>' + esc(e.message) + '<p><a class="secondary" href="/">다시 시도</a></p></div>';
 }
