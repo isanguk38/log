@@ -29,6 +29,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rule(rows[1])[0], 'normal')
         self.assertTrue(parse('{"timestamp":"invalid","message":"bad"}')[0]['error'])
 
+    def test_clock_only_derives_searchable_time_and_rolls_over_midnight(self):
+        rows = parse('23:53:01:097 DEBUG session\n00:01:00 INFO next\nNo time', base_date='2026-12-08')
+        self.assertEqual([row['ts'] for row in rows], [
+            '2026-12-08T14:53:01.097Z', '2026-12-08T15:01:00.000Z', None,
+        ])
+        self.assertEqual([row['derived_time'] for row in rows], [True, True, False])
+
     def test_explicit_timezone_and_offset(self):
         event=parse('{"timestamp":"2026-12-08T09:00:00+09:00","message":"ok"}',offset=0)[0]
         self.assertEqual(event['ts'],'2026-12-08T00:00:00.000Z')

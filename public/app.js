@@ -77,7 +77,7 @@ function date(value, full = false) {
       }).format(d);
 }
 function eventTime(event, full = false) {
-  if (event.ts) return date(event.ts, full);
+  if (event.ts) return date(event.ts, full) + (full && event.derived_time ? " · 날짜 보완" : "");
   if (event.clock) return event.clock + (full ? " · 날짜 없음" : "");
   return event.error ? "시간 해석 실패" : "시간 없음";
 }
@@ -86,6 +86,7 @@ function config() {
     ? JSON.parse(s.profile.config)
     : { mapping: {}, offset: 540, encoding: "utf-8-sig" };
 }
+const pendingFiles = new Map();
 let renderedProfile, renderedView, resetTableScroll = false;
 function render() {
   const oldTable = $(".table-scroll");
@@ -226,7 +227,7 @@ function explorer() {
   if (!Number(s.profile.event_count)) return welcome();
   if (!s.result) return '<p class="dim" role="status">로그를 불러오는 중…</p>';
   const r = s.result;
-  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${esc(eventTime(e))}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : e.clock ? "날짜 없음" : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${esc(eventTime(e))}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) + (e.derived_time ? " · 보완" : "") : e.clock ? "날짜 없음" : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
 function detail() {
   const e = s.selected;
@@ -295,8 +296,17 @@ function flows() {
       : '<section class="card empty"><h2>이 기준으로 연결할 기록이 없습니다.</h2><p>다른 식별 기준을 선택하거나 필드 매핑을 확인하세요.</p></section>'
   }`;
 }
+function pendingImports() {
+  const pending = pendingFiles.get(s.profile.id);
+  if (!pending) return "";
+  const name = pending.path ? pending.path.split(/[\\/]/).at(-1) : pending.file.name;
+  const action = s.profile.active_model ? "활성 모델로 분석" : "학습용 로그 준비";
+  return `<section class="card"><div class="section-title"><h3>처리 대기 파일</h3></div>
+    <div class="upload-row"><b>${esc(name)}</b><button class="primary" data-action="process-file" ${s.busy ? "disabled" : ""}>${action}</button><button class="text-button" data-action="remove-pending" ${s.busy ? "disabled" : ""}>대기 목록에서 제거</button></div>
+  </section>`;
+}
 function training() {
-  return `<div class="training-grid"><section class="card train-action"><h2>모델 학습</h2><div class="train-facts"><div><b>${s.profile.label_count || 0}</b><span>확정 이벤트</span></div><div><b>${s.overview.models.length}</b><span>모델 버전</span></div></div><p class="dim">정상·경고·심각 각각 서로 다른 패턴 2개 이상 필요합니다. 평가용 파일은 학습에서 제외합니다.</p><button class="primary wide" data-action="train">모델 학습 시작</button><button class="secondary wide" data-action="demo-labels">샘플의 예시 정답 적용</button><p class="footnote">예시 정답은 store-demo.jsonl에만 적용합니다. 실제 서비스 로그는 직접 검토하세요.</p></section><section class="card"><div class="section-title"><h3>모델 버전</h3><span class="dim">${s.overview.models.length}개</span></div><div class="model-list">${
+  return `${pendingImports()}<div class="training-grid"><section class="card train-action"><h2>모델 학습</h2><div class="train-facts"><div><b>${s.profile.label_count || 0}</b><span>확정 이벤트</span></div><div><b>${s.overview.models.length}</b><span>모델 버전</span></div></div><p class="dim">정상·경고·심각 각각 서로 다른 패턴 2개 이상 필요합니다. 평가용 파일은 학습에서 제외합니다.</p><button class="primary wide" data-action="train">모델 학습 시작</button><button class="secondary wide" data-action="demo-labels">샘플의 예시 정답 적용</button><p class="footnote">예시 정답은 store-demo.jsonl에만 적용합니다. 실제 서비스 로그는 직접 검토하세요.</p></section><section class="card"><div class="section-title"><h3>모델 버전</h3><span class="dim">${s.overview.models.length}개</span></div><div class="model-list">${
     s.overview.models
       .map(
         (m, i) =>
@@ -382,8 +392,9 @@ function modal(html) {
 }
 function uploadDialog() {
   const c = config();
+  const importMode = "학습 센터로 보내기";
   modal(
-    `<h2>로그 불러오기</h2><form id="upload-form"><div class="local-path-row"><label>이 PC의 로그 파일 경로<input id="log-path" name="path" placeholder="C:\\logs\\catalina.out" spellcheck="false"></label><button type="button" class="secondary" data-action="preview">경로 확인</button></div><details class="mapping-details"><summary>경로 대신 파일 선택</summary><label class="drop-zone">텍스트·JSONL · 최대 2GiB<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label></details><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
+    `<h2>로그 불러오기</h2><form id="upload-form"><div class="local-path-row"><label>이 PC의 로그 파일 경로<input id="log-path" name="path" placeholder="C:\\logs\\catalina.out" spellcheck="false"></label><button type="button" class="secondary" data-action="preview">경로 확인</button></div><details class="mapping-details"><summary>경로 대신 파일 선택</summary><label class="drop-zone">텍스트·JSONL · 최대 2GiB<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label></details><div id="preview-result" aria-live="polite"></div><label id="base-date-field" hidden>첫 로그 날짜<input type="date" name="base_date"></label><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
       ["utf-8-sig", "UTF-8"],
       ["cp949", "CP949"],
       ["utf-16", "UTF-16"],
@@ -414,7 +425,7 @@ function uploadDialog() {
       )
       .join(
         "",
-      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div class="modal-actions"><button type="button" class="secondary" data-action="preview">미리보기 갱신</button><button type="submit" class="primary" id="upload-submit" disabled>불러오기</button></div></form>`,
+      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div class="modal-actions"><button type="button" class="secondary" data-action="preview">미리보기 갱신</button><button type="submit" class="primary" id="upload-submit" disabled>${importMode}</button></div></form>`,
   );
 }
 const MAX_FILE_BYTES = 2 * 1024 ** 3;
@@ -436,6 +447,9 @@ function uploadSelection() {
       config: {
         encoding: form.get("encoding"),
         offset: Number(form.get("offset")),
+        base_date: form.get("base_date") || (file?.lastModified
+          ? new Date(file.lastModified + Number(form.get("offset")) * 60000).toISOString().slice(0, 10)
+          : null),
         mapping: Object.fromEntries(Object.keys(fields).map((key) => [key, form.get("map_" + key)])),
       },
     },
@@ -474,6 +488,9 @@ async function preview(detect = false) {
     const data = selection.path ? { ...selection.metadata, path: selection.path, suggest: detect } : await payload(detect);
     const result = await api(ep(selection.path ? "preview-local" : "preview"), data);
     if (!form.isConnected || revision !== previewRevision) return;
+    const dateField = form.querySelector("#base-date-field");
+    dateField.hidden = !result.derived && !form.elements.base_date.value;
+    if (result.derived) form.elements.base_date.value = result.base_date;
     const detected = [];
     for (const [key, value] of Object.entries(result.mapping)) {
       const input = form.elements["map_" + key];
@@ -485,11 +502,17 @@ async function preview(detect = false) {
       if (value || extracted) detected.push([key, value || "자동 추출"]);
     }
     output.innerHTML =
-      `<div class="preview-summary">${result.sampled || data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트${result.undated ? ` · 날짜 미확정 ${result.undated}개` : ""}${result.errors ? ` · 해석 실패 ${result.errors}개` : ""}</div>
+      `<div class="preview-summary">${result.sampled || data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트${result.undated ? ` · 날짜 미확정 ${result.undated}개` : ""}${result.derived ? ` · 날짜 보완 ${result.derived}개` : ""}${result.errors ? ` · 해석 실패 ${result.errors}개` : ""}</div>
        <div class="detected-fields">${detected.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
-       <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${esc(eventTime(row, true))} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
+       <div class="preview-rows">${result.rows.map((row) => `<div><span>${esc(eventTime(row, true))} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
+    if (result.derived) {
+      output.insertAdjacentHTML("beforeend", '<p class="footnote">시각만 있는 줄에 첫 로그 날짜를 적용했습니다. 기본값은 파일 수정일입니다.</p>');
+    }
     if (result.undated) {
       output.insertAdjacentHTML("beforeend", '<p class="footnote">날짜가 없는 로그는 전체 기간에서 검색할 수 있습니다.</p>');
+    }
+    if (selection.path && result.count) {
+      output.insertAdjacentHTML("afterbegin", '<div class="local-path-row"><label>저장 전 파일 검색<input id="local-query" type="search" maxlength="512"></label><button type="button" class="secondary" data-action="search-local">파일 검색</button></div><div id="local-search-results" aria-live="polite"></div>');
     }
     submit.disabled = !result.count;
     if (result.errors || !result.count) {
@@ -500,6 +523,30 @@ async function preview(detect = false) {
       output.textContent = error.message;
   }
 }
+async function searchLocal() {
+  const field = $("#local-query");
+  const query = field.value.trim();
+  const output = $("#local-search-results");
+  if (!query) {
+    output.textContent = "";
+    field.focus();
+    return;
+  }
+  const { path, metadata } = uploadSelection();
+  const revision = ++localSearchRevision;
+  output.textContent = "파일 검색 중…";
+  try {
+    const result = await api(ep("search-local"), { ...metadata, path, query });
+    if (!output.isConnected || revision !== localSearchRevision) return;
+    output.innerHTML = result.rows.length
+      ? `<div class="preview-summary">${result.more ? "첫 100개 일치" : result.rows.length + "개 일치"}</div><div class="preview-rows quick-results">${result.rows.map((row) => `<div><span>${row.line}행</span><code>${esc(row.text)}</code></div>`).join("")}</div>`
+      : '<p class="dim">파일에서 일치하는 줄이 없습니다.</p>';
+  } catch (error) {
+    if (output.isConnected && revision === localSearchRevision) output.textContent = error.message;
+  }
+}
+
+let localSearchRevision = 0;
 async function sendFile({ file, metadata }) {
   const response = await fetch("/api/" + ep("upload-stream"), {
     method: "POST",
@@ -610,6 +657,7 @@ app.addEventListener("click", async (event) => {
         b.disabled = false;
         throw error;
       }
+      pendingFiles.delete(s.profile.id);
       s.profiles = await api("profiles");
       s.profile = s.profiles[0] || null;
       s.selected = null;
@@ -635,6 +683,36 @@ app.addEventListener("click", async (event) => {
       if (s.busy) throw Error("진행 중인 작업이 끝난 뒤 로그를 불러오세요.");
       if (!s.profile) throw Error("먼저 프로필을 만드세요.");
       uploadDialog();
+      return;
+    }
+    if (a === "remove-pending") {
+      pendingFiles.delete(s.profile.id);
+      render();
+      return;
+    }
+    if (a === "process-file") {
+      if (s.busy) return;
+      const profile = s.profile.id;
+      const pending = pendingFiles.get(profile);
+      if (!pending) return;
+      s.busy = true;
+      b.disabled = true;
+      try {
+        if (pending.path) {
+          await job("import-local", { ...pending.metadata, path: pending.path });
+        } else {
+          toast("로그 파일을 전송하는 중입니다.");
+          await job("upload-stream", pending);
+        }
+        pendingFiles.delete(profile);
+      } finally {
+        s.busy = false;
+        render();
+      }
+      return;
+    }
+    if (a === "search-local") {
+      await searchLocal();
       return;
     }
     if (a === "preview") {
@@ -787,20 +865,15 @@ app.addEventListener("submit", async (event) => {
     }
     if (form.id === "upload-form") {
       if (s.busy) throw Error("진행 중인 작업이 있습니다.");
-      s.busy = true;
-      try {
-        const data = uploadSelection();
-        $("#modal").close();
-        if (data.path) {
-          await job("import-local", { ...data.metadata, path: data.path });
-        } else {
-          toast("로그 파일을 전송하는 중입니다.");
-          await job("upload-stream", data);
-        }
-      } finally {
-        s.busy = false;
-      }
+      const data = uploadSelection();
+      if (pendingFiles.has(s.profile.id))
+        throw Error("학습 센터에서 대기 중인 파일을 처리하거나 제거하세요.");
+      pendingFiles.set(s.profile.id, data);
+      $("#modal").close();
+      s.view = "training";
+      await refresh();
     }
+
   } catch (e) {
     toast(e.message, true);
   }
@@ -826,11 +899,13 @@ app.addEventListener("change", async (event) => {
     }
     if (event.target.id === "log-file") {
       if (event.target.files.length) $("#log-path").value = "";
+      event.target.form.elements.base_date.value = "";
+      $("#base-date-field").hidden = true;
       $("#upload-submit").disabled = true;
       $("#preview-result").innerHTML = "";
       ++previewRevision;
       if (event.target.files.length) await preview(true);
-    } else if (event.target.form?.id === "upload-form" && ["encoding", "offset"].includes(event.target.name) && ($("#log-file").files.length || $("#log-path").value.trim())) {
+    } else if (event.target.form?.id === "upload-form" && ["encoding", "offset", "base_date"].includes(event.target.name) && ($("#log-file").files.length || $("#log-path").value.trim())) {
       await preview(event.target.name === "encoding");
     }
   } catch (e) {
@@ -840,6 +915,8 @@ app.addEventListener("change", async (event) => {
 app.addEventListener("input", (event) => {
   if (event.target.id === "log-path") {
     if (event.target.value.trim()) $("#log-file").value = "";
+    event.target.form.elements.base_date.value = "";
+    $("#base-date-field").hidden = true;
     ++previewRevision;
     $("#upload-submit").disabled = true;
     $("#preview-result").textContent = "";
@@ -857,6 +934,11 @@ app.addEventListener("toggle", (event) => {
     timeFiltersOpen = event.target.open;
 }, true);
 app.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.id === "local-query") {
+    e.preventDefault();
+    void searchLocal();
+    return;
+  }
   if (e.key === "Enter" && e.target.matches("tr[data-action]"))
     e.target.click();
 });

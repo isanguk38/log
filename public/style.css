@@ -1750,3 +1750,8 @@ main { margin-left: var(--sidebar-width); }
 .local-path-row { display: flex; align-items: end; gap: 8px; }
 .local-path-row label { flex: 1; min-width: 0; }
 .local-path-row button { white-space: nowrap; }
+
+#base-date-field[hidden] { display: none; }
+
+#preview-result .preview-rows { max-height: min(32vh, 280px); }
+#preview-result .quick-results { margin: 0 0 10px; }

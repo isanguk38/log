@@ -120,9 +120,12 @@ class ServiceTests(unittest.TestCase):
         metadata = {'path': str(path), 'config': {'encoding': 'utf-8-sig'}}
         preview = self.service.preview_local(self.profile, metadata)
         self.assertEqual(preview['rows'][0]['clock'], '23:53:01.097')
+        self.assertEqual(self.service.search_local(self.profile, metadata | {'query': 'LOCAL FILE'})['rows'][0]['line'], 1)
+        self.assertEqual(self.service.events(self.profile, {})['total'], 0)
         self.assertEqual(self.wait(self.service.import_local(self.profile, metadata))['count'], 1)
         self.assertTrue(self.wait(self.service.import_local(self.profile, metadata))['duplicate'])
         self.assertEqual(self.service.events(self.profile, {'q': 'local file'})['total'], 1)
+        self.assertEqual(self.service.events(self.profile, {'start': preview['rows'][0]['ts']})['total'], 1)
 
     def test_user_gap_split_and_request_not_user(self):
         raw='\n'.join(json.dumps({'timestamp':t,'message':'ok','level':'INFO','userId':'42','requestId':r,'path':'/api/check'}) for t,r in [('2026-12-08T00:00:00Z','a'),('2026-12-08T00:31:00Z','b')])

@@ -89,6 +89,7 @@ def handler(service):
                     else:
                         if action == 'delete': result = service.delete_profile(profile)
                         elif action == 'preview-local': result = service.preview_local(profile,body)
+                        elif action == 'search-local': result = service.search_local(profile,body)
                         elif action == 'import-local': result = service.import_local(profile,body)
                         elif action == 'preview': result = service.preview(profile,body)
                         elif action == 'upload': result = service.upload(profile,body)

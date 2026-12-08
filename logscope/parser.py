@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, time, timezone, timedelta
 
 DEFAULT_MAPPING = {'time': 'timestamp', 'level': 'level', 'message': 'message', 'user': 'userId', 'session': 'sessionId', 'trace': 'traceId', 'request': 'requestId', 'ip': 'ip', 'path': 'path', 'method': 'method', 'status': 'status', 'duration': 'durationMs'}
 ALIASES = {'time': ['timestamp', 'time', '@timestamp', 'date'], 'level': ['level', 'severity', 'logLevel'], 'message': ['message', 'msg', 'log'], 'user': ['userId', 'user_id', 'memberId', 'uuid'], 'session': ['sessionId', 'session_id'], 'trace': ['traceId', 'trace_id'], 'request': ['requestId', 'request_id'], 'ip': ['ip', 'clientIp', 'remote_addr'], 'path': ['path', 'url', 'uri', 'endpoint'], 'method': ['method', 'httpMethod'], 'status': ['status', 'statusCode', 'status_code'], 'duration': ['durationMs', 'duration', 'responseTime']}
@@ -57,19 +57,22 @@ def event_groups(lines):
     if group:
         yield group
 
-def parse(text, mapping=None, offset=540, limit=100000):
+def parse(text, mapping=None, offset=540, limit=100000, base_date=None):
     rows = []
-    for event in parse_lines(text.splitlines(), mapping, offset):
+    for event in parse_lines(text.splitlines(), mapping, offset, base_date):
         if len(rows) >= limit:
             raise ValueError(f'이벤트는 최대 {limit:,}개까지 지원합니다.')
         rows.append(event)
     return rows
 
-def parse_lines(lines, mapping=None, offset=540):
+def parse_lines(lines, mapping=None, offset=540, base_date=None):
     mapping = mapping or DEFAULT_MAPPING
+    current_date = date.fromisoformat(base_date) if base_date else None
+    previous_clock = None
     for line_no, raw in event_groups(lines):
         raw = redact(raw)
         fields, problem, stamp, clock = {}, None, None, None
+        derived_time = False
         try:
             if raw.lstrip().startswith('{'):
                 obj = json.loads(raw)
@@ -96,6 +99,14 @@ def parse_lines(lines, mapping=None, offset=540):
                 value = str(time_value).strip()
                 if CLOCK.fullmatch(value):
                     clock = value[:8] + ('.' + value[9:] if len(value) > 8 else '')
+                    if current_date:
+                        parsed_clock = time.fromisoformat(clock)
+                        seconds = parsed_clock.hour * 3600 + parsed_clock.minute * 60 + parsed_clock.second
+                        if previous_clock is not None and previous_clock - seconds > 12 * 3600:
+                            current_date += timedelta(days=1)
+                        previous_clock = seconds
+                        stamp = utc_time(f'{current_date}T{clock}', offset)
+                        derived_time = True
                 elif 'T' in value or ' ' in value:
                     stamp = utc_time(value, offset)
                 else:
@@ -106,7 +117,7 @@ def parse_lines(lines, mapping=None, offset=540):
             value = fields.get(key)
             return str(value).strip('"') if value is not None else ''
         message = val('message') or raw
-        yield {'line': line_no, 'raw': raw, 'ts': stamp, 'clock': clock, 'error': problem,
+        yield {'line': line_no, 'raw': raw, 'ts': stamp, 'clock': clock, 'derived_time': derived_time, 'error': problem,
                        'level': val('level').upper(), 'message': message, 'template': template(message),
                        **{key: val(key) for key in ('user', 'session', 'trace', 'request', 'ip', 'path', 'method', 'status', 'duration')}}
 

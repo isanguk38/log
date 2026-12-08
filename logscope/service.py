@@ -8,13 +8,13 @@ import base64
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import sqlite3
 import uuid
-from .parser import parse, parse_lines, suggest, DEFAULT_MAPPING, rule
+from .parser import parse, parse_lines, redact, suggest, DEFAULT_MAPPING, rule
 from .model import train, predict, evaluate, LABELS
 
 def uid(): return uuid.uuid4().hex
@@ -124,7 +124,10 @@ class Service:
         if not -720 <= offset <= 840: raise ValueError('타임존 범위가 올바르지 않습니다.')
         encoding = config.get('encoding', 'utf-8-sig')
         if encoding not in ('utf-8-sig', 'cp949', 'utf-16'): raise ValueError('지원하지 않는 인코딩입니다.')
-        return {'mapping': {**DEFAULT_MAPPING, **mapping}, 'offset': offset, 'encoding': encoding, 'identity': config.get('identity', 'user')}
+        base_date = config.get('base_date') or None
+        if base_date:
+            base_date = date.fromisoformat(base_date).isoformat()
+        return {'base_date': base_date, 'mapping': {**DEFAULT_MAPPING, **mapping}, 'offset': offset, 'encoding': encoding, 'identity': config.get('identity', 'user')}
 
     def config(self, profile, config):
         self.profile(profile)
@@ -148,8 +151,8 @@ class Service:
     def preview_text(self, text, data):
         config = self.validate_config(data['config'])
         mapping = suggest(text, config['mapping']) if data.get('suggest') else config['mapping']
-        rows = parse(text, mapping, config.get('offset', 540))
-        return {'mapping': mapping, 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'undated': sum(not e['ts'] and not e['error'] for e in rows), 'rows': rows[:8]}
+        rows = parse(text, mapping, config['offset'], base_date=config['base_date'])
+        return {'mapping': mapping, 'base_date': config['base_date'], 'derived': sum(e['derived_time'] for e in rows), 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'undated': sum(not e['ts'] and not e['error'] for e in rows), 'rows': rows[:60]}
 
     @contextmanager
     def local_file(self, data):
@@ -164,10 +167,18 @@ class Service:
                 raise ValueError('1바이트~2GiB의 일반 파일을 선택하세요.')
             yield path, file, info.st_size
 
+    def with_local_date(self, config, file):
+        if config['base_date']:
+            return config
+        zone = timezone(timedelta(minutes=config['offset']))
+        modified = datetime.fromtimestamp(os.fstat(file.fileno()).st_mtime, zone)
+        return config | {'base_date': modified.date().isoformat()}
+
     def preview_local(self, profile, data):
         self.profile(profile)
         config = self.validate_config(data['config'])
         with self.local_file(data) as (_, file, size):
+            config = self.with_local_date(config, file)
             cap = 256 * 1024
             # Incremental decoding ignores an incomplete character at the sample boundary.
             import codecs
@@ -175,7 +186,26 @@ class Service:
             text = decoder.decode(file.read(cap), final=size <= cap)
             if size > cap:
                 text = text.rpartition('\n')[0]
-        return self.preview_text(text, data) | {'sampled': size > cap}
+        return self.preview_text(text, data | {'config': config}) | {'sampled': size > cap}
+
+    def search_local(self, profile, data):
+        self.profile(profile)
+        config = self.validate_config(data['config'])
+        query = str(data.get('query', '')).strip().casefold()
+        if not query or len(query) > 512:
+            raise ValueError('1~512자의 검색어를 입력하세요.')
+        results = []
+        with self.local_file(data) as (_, file, size):
+            with io.TextIOWrapper(io.BufferedReader(FilePrefix(file, size)), encoding=config['encoding']) as text:
+                for number, line in enumerate(iter(lambda: text.readline(1024 * 1024 + 1), ''), 1):
+                    if len(line) > 1024 * 1024:
+                        raise ValueError('1MiB를 넘는 단일 로그 줄이 있습니다.')
+                    if query not in line.casefold():
+                        continue
+                    results.append({'line': number, 'text': redact(line.rstrip())[:4000]})
+                    if len(results) > 100:
+                        break
+        return {'rows': results[:100], 'more': len(results) > 100}
 
     def import_local(self, profile, data):
         config = self.validate_config(data['config'])
@@ -185,6 +215,7 @@ class Service:
         def task(job):
             self.report_progress(job, 1, "로컬 파일 확인 중", 0)
             with self.local_file(data) as (path, file, size):
+                effective_config = self.with_local_date(config, file)
                 prefix = FilePrefix(file, size)
                 with io.BufferedReader(prefix) as reader:
                     while reader.read(1024 * 1024):
@@ -201,7 +232,7 @@ class Service:
                         if parsed.digest.hexdigest() != digest:
                             raise ValueError('읽는 동안 파일 내용이 바뀌었습니다. 다시 불러오세요.')
 
-                return self.import_events(profile, data | {'name': path.name}, config,
+                return self.import_events(profile, data | {'name': path.name}, effective_config,
                                           digest, open_lines, size=size, running_job=job)
         return self.job(profile, 'upload', task)
 
@@ -284,7 +315,7 @@ class Service:
                                 now(), 0, 0, dump(config)))
                     def records():
                         nonlocal count, errors
-                        for event in parse_lines(iter(lambda: lines.readline(1024 * 1024 + 1), '') if hasattr(lines, 'readline') else lines, config['mapping'], config['offset']):
+                        for event in parse_lines(iter(lambda: lines.readline(1024 * 1024 + 1), '') if hasattr(lines, 'readline') else lines, config['mapping'], config['offset'], config['base_date']):
                             count += 1
                             errors += bool(event['error'])
                             if count % 1024 == 0:
@@ -295,9 +326,9 @@ class Service:
                     if not count:
                         raise ValueError('비어 있는 파일입니다.')
                     db.execute('UPDATE uploads SET count=?, errors=? WHERE id=?', (count, errors, upload))
-                    db.execute('UPDATE profiles SET config=? WHERE id=?', (dump(config), profile))
+                    db.execute('UPDATE profiles SET config=? WHERE id=?', (dump({key: value for key, value in config.items() if key != 'base_date'}), profile))
                 self.progress(job, 50)
-                run = self.analyze(profile, self.profile(profile)['active_model'], job)
+                run = self.analyze(profile, self.profile(profile)['active_model'], job, reuse_predictions=True)
                 return {'upload': upload, 'count': count, 'errors': errors, 'run': run}
             finally:
                 cleanup()
@@ -401,8 +432,8 @@ class Service:
             return {'model': version, 'samples': len(examples), 'repeated': bool(previous), 'message': '동일한 정답 데이터로 재학습했습니다. 반복만으로 성능이 개선되지는 않습니다.' if previous else '새 모델을 만들었습니다. 평가 후 적용하세요.'}
         return self.job(profile, 'training', task)
 
-    def analyze(self, profile, model, job=None):
-        self.profile(profile)
+    def analyze(self, profile, model, job=None, reuse_predictions=False):
+        current = self.profile(profile)
         artifact = None
         with self.db() as db:
             if model:
@@ -413,11 +444,24 @@ class Service:
         with self.db() as db:
             count = db.execute('SELECT count(*) FROM events WHERE profile=?', (profile,)).fetchone()[0]
             db.execute('INSERT INTO runs VALUES(?,?,?,?,?)', (run, profile, model, now(), count))
+            prior_run = current['active_run'] if reuse_predictions and current['active_model'] == model else None
+            if prior_run:
+                copied = db.execute(
+                    'INSERT INTO predictions SELECT ?,event,severity,score,reason FROM predictions WHERE run=?',
+                    (run, prior_run),
+                ).rowcount
+            else:
+                copied = 0
             self.report_progress(job, 50, "분류 중", 0)
             def predictions():
-                for index, record in enumerate(db.execute('SELECT id,body FROM events WHERE profile=?', (profile,)), 1):
+                records = db.execute(
+                    '''SELECT e.id,e.body FROM events e WHERE e.profile=? AND NOT EXISTS
+                       (SELECT 1 FROM predictions WHERE run=? AND event=e.id)''',
+                    (profile, prior_run),
+                )
+                for index, record in enumerate(records, 1):
                     if index % 1024 == 0:
-                        self.report_progress(job, min(99, 50 + 49 * index // count), "분류 중", index)
+                        self.report_progress(job, min(99, 50 + 49 * index // (count - copied)), "분류 중", index)
                     row = json.loads(record['body'])
                     if artifact and not row['error']:
                         severity, score, reason = predict(artifact, row)
