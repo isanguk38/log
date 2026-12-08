@@ -5,6 +5,9 @@ import re
 from .parser import template
 
 LABELS = ('normal', 'warning', 'critical')
+# Small additive smoothing: with Laplace (1.0) a class with few examples wins every word it never
+# saw, so routine DEBUG lines with long SQL were labelled critical. Older artifacts keep 1.0.
+ALPHA = 0.001
 
 def tokens(event):
     text = template(event.get('message', '')).lower()
@@ -20,17 +23,18 @@ def train(rows):
     if any(docs[label] < 2 for label in LABELS):
         raise ValueError('정상·경고·심각 각각 서로 다른 패턴의 확정 정답이 2개 이상 필요합니다.')
     vocab = sorted(set().union(*(set(c) for c in counts.values())))
-    return {'algorithm': 'multinomial-naive-bayes-v1', 'docs': dict(docs), 'counts': {k: dict(v) for k, v in counts.items()}, 'vocab': vocab, 'totals': {k: sum(v.values()) for k, v in counts.items()}, 'samples': len(rows)}
+    return {'algorithm': 'multinomial-naive-bayes-v2', 'alpha': ALPHA, 'docs': dict(docs), 'counts': {k: dict(v) for k, v in counts.items()}, 'vocab': vocab, 'totals': {k: sum(v.values()) for k, v in counts.items()}, 'samples': len(rows)}
 
 def predict(artifact, event):
     features = tokens(event); vocabulary = set(artifact['vocab'])
     known = set(features) & vocabulary
     if not known: return 'unknown', 0, '모델에 알려진 특징 없음'
     scores = {}
+    alpha = artifact.get('alpha', 1)
     for label in LABELS:
         scores[label] = math.log(artifact['docs'][label] / artifact['samples'])
         for word in known:
-            scores[label] += min(features[word], 3) * math.log((artifact['counts'][label].get(word, 0) + 1) / (artifact['totals'][label] + len(vocabulary)))
+            scores[label] += min(features[word], 3) * math.log((artifact['counts'][label].get(word, 0) + alpha) / (artifact['totals'][label] + alpha * len(vocabulary)))
     best = max(scores, key=scores.get)
     denominator = sum(math.exp(score - scores[best]) for score in scores.values())
     score = 1 / denominator

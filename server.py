@@ -51,14 +51,15 @@ def handler(service):
                     self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
                     self.end_headers(); self.wfile.write(body); return
                 parts = parsed.path.strip('/').split('/')
-                if method == 'POST' and len(parts) == 4 and parts[:2] == ['api', 'profiles'] and parts[3] == 'upload-stream':
+                if method == 'POST' and len(parts) == 4 and parts[:2] == ['api', 'profiles'] and parts[3] in ('upload-stream', 'open-stream'):
                     length = int(self.headers.get('Content-Length', 0))
                     if not 0 < length <= 2 * 1024**3:
                         return self.send_json({'error': '파일 크기는 1바이트에서 2GiB까지 지원합니다.'}, 413)
                     if self.headers.get('Content-Type') != 'application/octet-stream':
                         return self.send_json({'error': '바이너리 파일이 필요합니다.'}, 415)
                     metadata = json.loads(self.headers.get('X-Upload-Metadata', '{}'))
-                    return self.send_json(service.upload_stream(parts[2], metadata, self.rfile, length))
+                    target = service.upload_stream if parts[3] == 'upload-stream' else service.open_stream
+                    return self.send_json(target(parts[2], metadata, self.rfile, length))
                 body = {}
                 if method == 'POST':
                     size = int(self.headers.get('Content-Length', 0))
@@ -77,6 +78,8 @@ def handler(service):
                     action = parts[3] if len(parts)>3 else ''
                     if method == 'GET':
                         if action == 'events': result = service.events(profile, query)
+                        elif action == 'files': result = service.files(profile)
+                        elif action == 'file' and len(parts) == 6: result = service.file_query(profile, parts[4], parts[5], query)
                         elif action == 'overview': result = service.overview(profile)
                         elif action == 'patterns': result = service.patterns(profile)
                         elif action == 'flows': result = service.flows(profile, query.get('identity','user'))
@@ -89,6 +92,10 @@ def handler(service):
                     else:
                         if action == 'delete': result = service.delete_profile(profile)
                         elif action == 'preview-local': result = service.preview_local(profile,body)
+                        elif action == 'open': result = service.open_file(profile,body)
+                        elif action == 'close-file': result = service.close_file(profile,body.get('file'))
+                        elif action == 'preview-file': result = service.preview_file(profile,body)
+                        elif action == 'preprocess-file': result = service.preprocess_file(profile,body)
                         elif action == 'search-local': result = service.search_local(profile,body)
                         elif action == 'import-local': result = service.import_local(profile,body)
                         elif action == 'preview': result = service.preview(profile,body)

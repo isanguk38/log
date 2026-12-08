@@ -154,10 +154,10 @@ def rule(event):
     try: status = int(event.get('status') or 0)
     except ValueError: status = 0
     level = event.get('level', '')
-    if level in ('FATAL', 'CRITICAL') or status >= 500:
-        return 'critical', '기본 규칙: FATAL/CRITICAL 또는 HTTP 5xx. 실제 업무 영향 검토 필요'
-    if level in ('ERROR', 'WARN', 'WARNING') or 400 <= status < 500:
-        return 'warning', '기본 규칙: ERROR/WARN 또는 HTTP 4xx. 서비스 기준에 맞게 정정하세요'
+    if level in ('FATAL', 'CRITICAL', 'SEVERE', 'ERROR') or status >= 500:
+        return 'critical', '기본 규칙: ERROR 이상 레벨 또는 HTTP 5xx. 실제 업무 영향 검토 필요'
+    if level in ('WARN', 'WARNING') or 400 <= status < 500:
+        return 'warning', '기본 규칙: WARN 또는 HTTP 4xx. 서비스 기준에 맞게 정정하세요'
     if level in ('INFO', 'DEBUG', 'TRACE', 'NOTICE') or 200 <= status < 400:
         return 'normal', '기본 규칙: 일반 레벨 또는 HTTP 2xx/3xx'
     return 'unknown', '판단 근거 부족: 검토 필요'
