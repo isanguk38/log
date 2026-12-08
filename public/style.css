@@ -1150,13 +1150,25 @@ dialog::backdrop {
   gap: 10px;
   margin-top: 22px;
 }
+.detected-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.detected-fields code {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 .preview-summary {
   font-size: 13px;
   padding: 15px 0;
   color: var(--cyan);
 }
 .preview-rows {
-  max-height: 240px;
+  max-height: 100px;
   overflow: auto;
   background: #0f1723;
   border: 1px solid var(--line);

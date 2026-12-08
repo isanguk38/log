@@ -92,7 +92,8 @@ class Service:
     def preview(self, profile, data):
         self.profile(profile)
         _, text = self.decode(data)
-        config = self.validate_config(data['config']); mapping = suggest(text) if data.get('suggest') else config.get('mapping')
+        config = self.validate_config(data['config'])
+        mapping = suggest(text, config['mapping']) if data.get('suggest') else config['mapping']
         rows = parse(text, mapping, config.get('offset', 540))
         return {'mapping': mapping, 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'rows': rows[:8]}
 

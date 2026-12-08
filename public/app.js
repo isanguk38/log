@@ -325,7 +325,7 @@ function modal(html) {
 function uploadDialog() {
   const c = config();
   modal(
-    `<span class="eyebrow cyan">IMPORT LOG FILE</span><h2>로그를 분석 공간으로 가져오세요.</h2><p class="dim">텍스트·JSONL · 최대 20MB / 100,000 이벤트</p><form id="upload-form"><label class="drop-zone">＋ 파일 선택<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson"></label><span id="file-name" class="dim"></span><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
+    `<h2>로그 업로드</h2><p class="dim">텍스트·JSONL · 최대 20MB / 100,000 이벤트</p><form id="upload-form"><label class="drop-zone">＋ 파일 선택<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson"></label><span id="file-name" class="dim"></span><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
       ["utf-8-sig", "UTF-8"],
       ["cp949", "CP949"],
       ["utf-16", "UTF-16"],
@@ -347,7 +347,7 @@ function uploadDialog() {
       )
       .join(
         "",
-      )}</select></label></div><details class="mapping-details"><summary>필드 매핑 · 중첩 JSON은 request.userId 형식</summary><div class="form-grid">${Object.entries(
+      )}</select></label></div><details class="mapping-details"><summary>필드 매핑 수정</summary><div class="form-grid">${Object.entries(
       fields,
     )
       .map(
@@ -356,7 +356,7 @@ function uploadDialog() {
       )
       .join(
         "",
-      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div id="preview-result"></div><div class="modal-actions"><button type="button" class="secondary" data-action="preview">자동 탐지·미리보기</button><button type="submit" class="primary" id="upload-submit" disabled>확인 후 업로드</button></div></form>`,
+      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div class="modal-actions"><button type="button" class="secondary" data-action="preview">미리보기 갱신</button><button type="submit" class="primary" id="upload-submit" disabled>확인 후 업로드</button></div></form>`,
   );
 }
 async function payload(suggest = false) {
@@ -385,15 +385,33 @@ async function payload(suggest = false) {
     },
   };
 }
-async function preview() {
-  const data = await payload(!$("#preview-result").dataset.ready),
-    result = await api(ep("preview"), data);
-  for (const [k, v] of Object.entries(result.mapping))
-    $("#upload-form").elements["map_" + k].value = v;
-  $("#preview-result").dataset.ready = "true";
-  $("#preview-result").innerHTML =
-    `<div class="preview-summary">${result.count}개 이벤트 · <b>${result.errors}개 해석 실패</b></div><div class="preview-rows">${result.rows.map((e) => `<div><span>${date(e.ts, true)} · ${esc(e.level)} · user: ${esc(e.user || "없음")}</span><code>${esc(e.message)}</code>${e.error ? `<b class="error-text">${esc(e.error)}</b>` : ""}</div>`).join("")}</div><p class="footnote">필드 매핑을 검토하세요. 수정 후 미리보기를 다시 확인할 수 있습니다. 실패 행도 보존하며 학습에서는 제외합니다.</p>`;
-  $("#upload-submit").disabled = false;
+let previewRevision = 0;
+async function preview(detect = false) {
+  const form = $("#upload-form");
+  const output = $("#preview-result");
+  const revision = ++previewRevision;
+  const submit = $("#upload-submit");
+  submit.disabled = true;
+  output.textContent = "로그 형식 확인 중…";
+  try {
+    const data = await payload(detect);
+    const result = await api(ep("preview"), data);
+    if (!form.isConnected || revision !== previewRevision) return;
+    for (const [key, value] of Object.entries(result.mapping))
+      form.elements["map_" + key].value = value;
+    const mapped = Object.entries(result.mapping).filter(([, value]) => value);
+    output.innerHTML =
+      `<div class="preview-summary">${result.count}개 이벤트 · ${result.errors}개 해석 실패</div>
+       <div class="detected-fields">${mapped.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
+       <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${date(row.ts, true)} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
+    submit.disabled = !result.count;
+    if (result.errors || !result.count) {
+      output.insertAdjacentHTML("beforeend", `<p class="footnote">${result.count ? "시간대나 필드 매핑을 확인하세요. 해석 실패 행도 보관됩니다." : "파일에 읽을 수 있는 로그가 없습니다."}</p>`);
+    }
+  } catch (error) {
+    if (form.isConnected && revision === previewRevision)
+      output.textContent = error.message;
+  }
 }
 async function job(path, body) {
   const id = s.profile.id,
@@ -651,11 +669,20 @@ app.addEventListener("change", async (event) => {
       $("#file-name").textContent = event.target.files[0]?.name || "";
       $("#upload-submit").disabled = true;
       $("#preview-result").innerHTML = "";
-      delete $("#preview-result").dataset.ready;
+      ++previewRevision;
+      if (event.target.files.length) await preview(true);
+    } else if (event.target.form?.id === "upload-form" && ["encoding", "offset"].includes(event.target.name) && $("#log-file").files.length) {
+      await preview(event.target.name === "encoding");
     }
   } catch (e) {
     toast(e.message, true);
   }
+});
+app.addEventListener("input", (event) => {
+  if (event.target.form?.id !== "upload-form" || !event.target.name.startsWith("map_")) return;
+  ++previewRevision;
+  $("#upload-submit").disabled = true;
+  $("#preview-result").textContent = "필드 매핑을 수정했습니다. 미리보기를 갱신하세요.";
 });
 app.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches("tr[data-action]"))

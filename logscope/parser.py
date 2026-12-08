@@ -84,8 +84,10 @@ def parse(text, mapping=None, offset=540, limit=100000):
                        **{key: val(key) for key in ('user', 'session', 'trace', 'request', 'ip', 'path', 'method', 'status', 'duration')}})
     return events
 
-def suggest(text):
-    for line in text.splitlines():
+def suggest(text, preferred=None):
+    preferred = preferred or DEFAULT_MAPPING
+    candidates = set()
+    for line in text.splitlines()[:200]:
         try:
             obj = json.loads(line)
             if not isinstance(obj, dict): continue
@@ -96,9 +98,19 @@ def suggest(text):
                     if isinstance(value, dict): flatten(value, name + '.')
                     else: flat[name] = value
             flatten(obj)
-            return {key: next((name for alias in aliases for name in flat if name.split('.')[-1] == alias), DEFAULT_MAPPING[key]) for key, aliases in ALIASES.items()}
-        except (ValueError, TypeError): pass
-    return DEFAULT_MAPPING.copy()
+            candidates.update(flat)
+        except (ValueError, TypeError):
+            candidates.update(re.findall(r'([\w.]+)\s*=', line))
+    mapping = {}
+    for key, aliases in ALIASES.items():
+        saved = preferred.get(key, '')
+        if saved in candidates:
+            mapping[key] = saved
+        else:
+            mapping[key] = next((name for alias in aliases if alias != 'uuid'
+                                 for name in sorted(candidates, key=lambda n: (n.count('.'), n))
+                                 if name.rsplit('.', 1)[-1].casefold() == alias.casefold()), '')
+    return mapping
 
 def rule(event):
     if event.get('error'): return 'unknown', '시간·형식 해석 실패: ' + event['error']
