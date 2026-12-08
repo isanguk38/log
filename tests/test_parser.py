@@ -17,8 +17,17 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rows[0]['user'],'42')
         self.assertEqual(rows[0]['path'],'/api/orders')
         self.assertEqual(rule(rows[0])[0],'critical')
-        self.assertTrue(rows[1]['error'])
+        self.assertIsNone(rows[1]['error'])
+        self.assertIsNone(rows[1]['ts'])
         self.assertEqual(rule(rows[1])[0],'unknown')
+
+    def test_clock_only_text_and_json_keep_original_clock_without_date(self):
+        rows = parse('DEBUG previous\n  23:53:01:097 DEBUG Creating a new SqlSession\n{"timestamp":"00:01:02,123","level":"WARN","message":"next"}')
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([row['clock'] for row in rows], [None, '23:53:01.097', '00:01:02.123'])
+        self.assertTrue(all(row['ts'] is None and row['error'] is None for row in rows))
+        self.assertEqual(rule(rows[1])[0], 'normal')
+        self.assertTrue(parse('{"timestamp":"invalid","message":"bad"}')[0]['error'])
 
     def test_explicit_timezone_and_offset(self):
         event=parse('{"timestamp":"2026-12-08T09:00:00+09:00","message":"ok"}',offset=0)[0]

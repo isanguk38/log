@@ -5,6 +5,8 @@ from datetime import datetime, timezone, timedelta
 DEFAULT_MAPPING = {'time': 'timestamp', 'level': 'level', 'message': 'message', 'user': 'userId', 'session': 'sessionId', 'trace': 'traceId', 'request': 'requestId', 'ip': 'ip', 'path': 'path', 'method': 'method', 'status': 'status', 'duration': 'durationMs'}
 ALIASES = {'time': ['timestamp', 'time', '@timestamp', 'date'], 'level': ['level', 'severity', 'logLevel'], 'message': ['message', 'msg', 'log'], 'user': ['userId', 'user_id', 'memberId', 'uuid'], 'session': ['sessionId', 'session_id'], 'trace': ['traceId', 'trace_id'], 'request': ['requestId', 'request_id'], 'ip': ['ip', 'clientIp', 'remote_addr'], 'path': ['path', 'url', 'uri', 'endpoint'], 'method': ['method', 'httpMethod'], 'status': ['status', 'statusCode', 'status_code'], 'duration': ['durationMs', 'duration', 'responseTime']}
 STAMP = re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?')
+CLOCK = re.compile(r'(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:[:.,]\d{1,9})?')
+CLOCK_PREFIX = re.compile(r'^\s*\[?(' + CLOCK.pattern + r')(?=\s|\]|$)')
 SECRETS = re.compile(r'(?i)(["\']?(?:password|passwd|token|access_token|authorization|secret|api_key)["\']?\s*[:=]\s*)(?:"[^"\n]*"|\'[^\'\n]*\'|[^\s,}]+)')
 
 def redact(text):
@@ -42,7 +44,7 @@ def event_groups(lines):
         line = line.rstrip("\r\n")
         if not line.strip():
             continue
-        starts_event = line.lstrip().startswith('{') or STAMP.match(line.lstrip(' ['))
+        starts_event = line.lstrip().startswith('{') or STAMP.match(line.lstrip(' [')) or CLOCK_PREFIX.match(line)
         continuation = line.startswith((' ', '\t', 'Caused by:', 'Traceback', '...')) or re.match(r'^[\w.]+(?:Exception|Error):', line)
         if group and not starts_event and continuation:
             group[1] += '\n' + line
@@ -67,7 +69,7 @@ def parse_lines(lines, mapping=None, offset=540):
     mapping = mapping or DEFAULT_MAPPING
     for line_no, raw in event_groups(lines):
         raw = redact(raw)
-        fields, problem = {}, None
+        fields, problem, stamp, clock = {}, None, None, None
         try:
             if raw.lstrip().startswith('{'):
                 obj = json.loads(raw)
@@ -75,7 +77,8 @@ def parse_lines(lines, mapping=None, offset=540):
                 fields = {key: get_field(obj, name) for key, name in mapping.items() if name}
             else:
                 match = STAMP.search(raw)
-                fields['time'] = match.group() if match else None
+                clock_match = CLOCK_PREFIX.match(raw)
+                fields['time'] = match.group() if match else clock_match.group(1) if clock_match else None
                 lv = re.search(r'\b(TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRITICAL)\b', raw, re.I)
                 fields['level'] = lv.group().upper() if lv else ''
                 fields['message'] = raw[lv.end():].strip(' :-') if lv else raw
@@ -88,14 +91,22 @@ def parse_lines(lines, mapping=None, offset=540):
                 if http:
                     fields['method'] = fields.get('method') or http.group(1)
                     fields['path'] = fields.get('path') or http.group(2)
-            stamp = utc_time(fields.get('time'), offset)
+            time_value = fields.get('time')
+            if time_value is not None and str(time_value).strip():
+                value = str(time_value).strip()
+                if CLOCK.fullmatch(value):
+                    clock = value[:8] + ('.' + value[9:] if len(value) > 8 else '')
+                elif 'T' in value or ' ' in value:
+                    stamp = utc_time(value, offset)
+                else:
+                    raise ValueError('지원하지 않는 날짜·시간 형식')
         except (ValueError, TypeError, OverflowError) as error:
             stamp = None; problem = str(error)
         def val(key):
             value = fields.get(key)
             return str(value).strip('"') if value is not None else ''
         message = val('message') or raw
-        yield {'line': line_no, 'raw': raw, 'ts': stamp, 'error': problem,
+        yield {'line': line_no, 'raw': raw, 'ts': stamp, 'clock': clock, 'error': problem,
                        'level': val('level').upper(), 'message': message, 'template': template(message),
                        **{key: val(key) for key in ('user', 'session', 'trace', 'request', 'ip', 'path', 'method', 'status', 'duration')}}
 

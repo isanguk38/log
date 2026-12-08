@@ -76,6 +76,11 @@ function date(value, full = false) {
         hour12: false,
       }).format(d);
 }
+function eventTime(event, full = false) {
+  if (event.ts) return date(event.ts, full);
+  if (event.clock) return event.clock + (full ? " · 날짜 없음" : "");
+  return event.error ? "시간 해석 실패" : "시간 없음";
+}
 function config() {
   return s.profile
     ? JSON.parse(s.profile.config)
@@ -215,12 +220,12 @@ function filters() {
 function explorer() {
   if (!Number(s.profile.event_count)) return welcome();
   const r = s.result;
-  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${esc(eventTime(e))}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : e.clock ? "날짜 없음" : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
 function detail() {
   const e = s.selected;
   return `<aside class="detail" data-event="${e.id}" aria-label="로그 상세"><div class="section-title"><h3>로그 상세</h3><button class="icon-button" data-action="close-detail" aria-label="상세 닫기">×</button></div><div class="detail-content">${badge(e.severity)}<p class="reason">${esc(e.reason)}</p>${e.score !== null ? `<span class="dim">모델 점수 ${Number(e.score).toFixed(3)} · 확률 보정 전</span>` : ""}<dl>${[
-    ["시각", date(e.ts, true)],
+    ["시각", eventTime(e, true)],
     ["파일", e.filename + " : " + e.line],
     ["사용자", e.user],
     ["세션", e.session],
@@ -464,9 +469,12 @@ async function preview(detect = false) {
       form.elements["map_" + key].value = value;
     const mapped = Object.entries(result.mapping).filter(([, value]) => value);
     output.innerHTML =
-      `<div class="preview-summary">${data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트 · ${result.errors}개 해석 실패</div>
+      `<div class="preview-summary">${data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트${result.undated ? ` · 날짜 미확정 ${result.undated}개` : ""}${result.errors ? ` · 해석 실패 ${result.errors}개` : ""}</div>
        <div class="detected-fields">${mapped.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
-       <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${date(row.ts, true)} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
+       <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${esc(eventTime(row, true))} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
+    if (result.undated) {
+      output.insertAdjacentHTML("beforeend", '<p class="footnote">날짜가 없는 로그는 전체 기간에서 검색할 수 있습니다.</p>');
+    }
     submit.disabled = !result.count;
     if (result.errors || !result.count) {
       output.insertAdjacentHTML("beforeend", `<p class="footnote">${result.count ? "시간대나 필드 매핑을 확인하세요. 해석 실패 행도 보관됩니다." : "파일에 읽을 수 있는 로그가 없습니다."}</p>`);

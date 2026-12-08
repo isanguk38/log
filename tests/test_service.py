@@ -75,12 +75,16 @@ class ServiceTests(unittest.TestCase):
         self.wait(self.service.train_job(self.profile),failed=True)
         self.assertEqual(self.service.profiles()[0]['label_count'],0)
 
-    def test_missing_time_not_trainable_and_raw_kept(self):
+    def test_missing_time_searchable_and_reviewable(self):
         self.upload('{"message":"unknown record","password":"private"}')
         e=self.service.events(self.profile,{})['rows'][0]
         self.assertNotIn('private',e['raw'])
         self.assertEqual(e['severity'],'unknown')
-        with self.assertRaises(ValueError):self.service.label(self.profile,{'event':e['id'],'label':'normal'})
+        self.assertIsNone(e['ts'])
+        self.assertIsNone(e['error'])
+        self.assertEqual(self.service.events(self.profile, {'start':'2026-12-08T00:00:00Z'})['total'], 0)
+        self.service.label(self.profile, {'event':e['id'],'label':'normal'})
+        self.assertEqual(self.service.events(self.profile, {})['rows'][0]['label'], 'normal')
 
     def test_evaluation_upload_is_excluded_from_training(self):
         self.demo()

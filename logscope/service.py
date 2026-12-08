@@ -115,7 +115,7 @@ class Service:
         config = self.validate_config(data['config'])
         mapping = suggest(text, config['mapping']) if data.get('suggest') else config['mapping']
         rows = parse(text, mapping, config.get('offset', 540))
-        return {'mapping': mapping, 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'rows': rows[:8]}
+        return {'mapping': mapping, 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'undated': sum(not e['ts'] and not e['error'] for e in rows), 'rows': rows[:8]}
 
     def job(self, profile, kind, task):
         job = uid()
