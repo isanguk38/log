@@ -151,8 +151,18 @@ function chart() {
     ...bs.map((b) => Object.keys(labels).reduce((n, k) => n + b[k], 0)),
     1,
   );
-  return `<section class="card chart-card"><div class="section-title"><h3>발생 타임라인 <small>구간을 누르면 해당 시간으로 좁힙니다</small></h3><span class="dim">분 단위 집계</span></div><div class="chart">${bs.map((b) => `<button class="chart-bar" data-action="bucket" data-start="${b.time}:00Z" data-end="${b.last}:00Z" title="${date(b.time + ":00Z")}">${["normal", "unknown", "warning", "critical"].map((k) => `<i class="${k}" style="height:${(b[k] / max) * 100}%"></i>`).join("")}</button>`).join("")}</div><div class="chart-times"><span>${date(all[0].time + ":00Z", true)}</span><span>${date(all.at(-1).time + ":00Z", true)}</span></div></section>`;
+  return `<section class="card chart-card"><div class="section-title"><h3>발생 타임라인 </h3><span class="dim">분 단위 집계</span></div><div class="chart">${bs.map((b) => `<button class="chart-bar" data-action="bucket" data-start="${b.time}:00Z" data-end="${b.last}:00Z" title="${date(b.time + ":00Z")}">${["normal", "unknown", "warning", "critical"].map((k) => `<i class="${k}" style="height:${(b[k] / max) * 100}%"></i>`).join("")}</button>`).join("")}</div><div class="chart-times"><span>${date(all[0].time + ":00Z", true)}</span><span>${date(all.at(-1).time + ":00Z", true)}</span></div></section>`;
 }
+let advancedFiltersOpen = false;
+function highlightMessage(message) {
+  const query = s.query.q;
+  const index = query ? message.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  if (index < 0) return esc(message);
+  return esc(message.slice(0, index)) + "<mark>" +
+    esc(message.slice(index, index + query.length)) + "</mark>" +
+    esc(message.slice(index + query.length));
+}
+
 function filters() {
   return `<form id="filters" class="filters card"><div class="search-line"><label class="search"><span>⌕</span><input name="q" aria-label="메시지 검색" placeholder="메시지 키워드 검색…" value="${esc(s.query.q || "")}"></label><button class="primary">검색</button><button class="secondary" type="button" data-action="clear">초기화</button></div><div class="filter-grid"><label>시작 시각 · KST<input type="datetime-local" step="1" name="start" value="${esc(s.query.startLocal || "")}"></label><label>종료 시각 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.query.endLocal || "")}"></label><label>심각도<select name="severity"><option value="">전체 심각도</option>${Object.entries(
     labels,
@@ -163,7 +173,7 @@ function filters() {
     )
     .join(
       "",
-    )}</select></label><label>서버<select name="source"><option value="">전체 서버</option>${s.result.sources.map((v) => `<option ${s.query.source === v ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>${[
+    )}</select></label><label>서버<select name="source"><option value="">전체 서버</option>${s.result.sources.map((v) => `<option ${s.query.source === v ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label></div><details id="advanced-filters" class="advanced-filters" ${advancedFiltersOpen || ["path", "identity", "status", "exclude"].some((key) => s.query[key]) ? "open" : ""}><summary>추가 필터</summary><div class="filter-grid">${[
     ["path", "API 경로", "/api/orders"],
     ["identity", "식별자 · 정확히 일치", "user / session / trace / IP"],
     ["status", "응답 코드", "500"],
@@ -175,12 +185,12 @@ function filters() {
     )
     .join(
       "",
-    )}</div>${s.query.template ? '<p class="dim">선택한 패턴 필터 적용 중 · 초기화로 해제</p>' : ""}</form>`;
+    )}</div></details>${s.query.template ? '<p class="dim">선택한 패턴 필터 적용 중 · 초기화로 해제</p>' : ""}</form>`;
 }
 function explorer() {
   if (!Number(s.profile.event_count)) return welcome();
   const r = s.result;
-  return `${filters()}${stats()}${chart()}<div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="section-title"><h3>로그 <small>${r.total.toLocaleString()}개 결과</small></h3></div><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${esc(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total}</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+  return `${filters()}${stats()}${chart()}<div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="section-title"><h3>로그 <small>${r.total.toLocaleString()}개 결과</small></h3></div><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total}</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
 function detail() {
   const e = s.selected;
@@ -689,6 +699,10 @@ app.addEventListener("input", (event) => {
   $("#upload-submit").disabled = true;
   $("#preview-result").textContent = "필드 매핑을 수정했습니다. 미리보기를 갱신하세요.";
 });
+app.addEventListener("toggle", (event) => {
+  if (event.target.id === "advanced-filters" && event.target.isConnected)
+    advancedFiltersOpen = event.target.open;
+}, true);
 app.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches("tr[data-action]"))
     e.target.click();
