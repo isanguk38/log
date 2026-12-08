@@ -140,7 +140,7 @@ function statusStrip() {
 }
 function welcome() {
   const action = s.profile ? "upload" : "new-profile";
-  return `<section class="empty card"><h2>${s.profile ? "업로드한 로그가 없습니다" : "분석 프로필이 없습니다"}</h2><div><button class="primary" data-action="${action}">${s.profile ? "로그 불러오기" : "프로필 만들기"}</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
+  return `<section class="empty card"><h2>${s.profile ? "불러온 로그가 없습니다" : "분석 프로필이 없습니다"}</h2><div><button class="primary" data-action="${action}">${s.profile ? "로그 불러오기" : "프로필 만들기"}</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
 
 }
 function stats() {
@@ -320,8 +320,8 @@ function training() {
         (p) =>
           `<div class="review-row"><div><code>${esc(p.template)}</code><small>${p.count}건 · ${p.event.role === "evaluation" ? "평가용" : "학습용"} · ${p.event.label ? labels[p.event.label] : "미확정"}</small></div><div>${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${p.event.label === k ? "chosen" : ""}" data-action="pattern-label" data-id="${p.event.id}" data-value="${k}">${labels[k]}</button>`).join("")}</div></div>`,
       )
-      .join("") || '<p class="padded dim">로그를 먼저 업로드하세요.</p>'
-  }</section><section class="card"><div class="section-title"><h3>백그라운드 작업</h3></div>${s.overview.jobs.map((j) => `<div class="job-row"><span>${{ upload: "업로드·파싱", training: "모델 학습", analysis: "재분석" }[j.kind]}</span><b class="${j.status === "failed" ? "error-text" : ""}">${jobStatus(j)}</b><span>${esc(j.error || (j.result ? JSON.parse(j.result).message || "처리가 완료되었습니다." : ""))}</span></div>`).join("") || '<p class="padded dim">작업 기록 없음</p>'}</section><section class="card"><div class="section-title"><h3>업로드 이력</h3></div>${s.overview.uploads.map((u) => `<div class="upload-row"><b>${esc(u.name)}</b><span>${esc(u.source)} · ${u.role === "evaluation" ? "평가용" : "학습용"}</span><span>${u.count}건 / 해석 실패 ${u.errors}건</span></div>`).join("") || '<p class="padded dim">파일 없음</p>'}</section>`;
+      .join("") || '<p class="padded dim">로그를 먼저 불러오세요.</p>'
+  }</section><section class="card"><div class="section-title"><h3>백그라운드 작업</h3></div>${s.overview.jobs.map((j) => `<div class="job-row"><span>${{ upload: "로그 불러오기", training: "모델 학습", analysis: "재분석" }[j.kind]}</span><b class="${j.status === "failed" ? "error-text" : ""}">${jobStatus(j)}</b><span>${esc(j.error || (j.result ? JSON.parse(j.result).message || "처리가 완료되었습니다." : ""))}</span></div>`).join("") || '<p class="padded dim">작업 기록 없음</p>'}</section><section class="card"><div class="section-title"><h3>불러온 파일</h3></div>${s.overview.uploads.map((u) => `<div class="upload-row"><b>${esc(u.name)}</b><span>${esc(u.source)} · ${u.role === "evaluation" ? "평가용" : "학습용"}</span><span>${u.count}건 / 해석 실패 ${u.errors}건</span></div>`).join("") || '<p class="padded dim">파일 없음</p>'}</section>`;
 }
 async function refresh() {
   if (!s.profile) return render();
@@ -383,7 +383,7 @@ function modal(html) {
 function uploadDialog() {
   const c = config();
   modal(
-    `<h2>로그 불러오기</h2><form id="upload-form"><div class="local-path-row"><label>이 PC의 로그 파일 경로<input id="log-path" name="path" placeholder="C:\\logs\\catalina.out" spellcheck="false"></label><button type="button" class="secondary" data-action="preview">경로 확인</button></div><details class="mapping-details"><summary>파일로 업로드</summary><label class="drop-zone">텍스트·JSONL · 최대 2GiB<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label></details><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
+    `<h2>로그 불러오기</h2><form id="upload-form"><div class="local-path-row"><label>이 PC의 로그 파일 경로<input id="log-path" name="path" placeholder="C:\\logs\\catalina.out" spellcheck="false"></label><button type="button" class="secondary" data-action="preview">경로 확인</button></div><details class="mapping-details"><summary>경로 대신 파일 선택</summary><label class="drop-zone">텍스트·JSONL · 최대 2GiB<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label></details><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
       ["utf-8-sig", "UTF-8"],
       ["cp949", "CP949"],
       ["utf-16", "UTF-16"],
@@ -627,12 +627,12 @@ app.addEventListener("click", async (event) => {
     }
     if (a === "help") {
       modal(
-        '<h2>업로드에서 학습까지</h2><ol class="help-list"><li>프로필을 만들고 로그를 업로드합니다.</li><li>필드와 시간대 미리보기를 확인합니다.</li><li>시간·키워드로 검색하고 로그를 선택합니다.</li><li>학습 센터에서 대표 패턴의 정답을 지정합니다.</li><li>학습 후 새 모델을 적용합니다.</li></ol><p class="dim">샘플 체험: 샘플 로그 → 학습 센터 → 예시 정답 적용 → 학습 → 버전 적용.</p><p class="dim">개인용 로컬 앱입니다. 기본 규칙과 모델 결과는 실제 장애 영향도와 다를 수 있습니다. 공유 서버용 인증 기능은 아직 없습니다.</p>',
+        '<h2>로그 불러오기와 학습</h2><ol class="help-list"><li>프로필을 만들고 로그를 불러옵니다.</li><li>필드와 시간대 미리보기를 확인합니다.</li><li>시간·키워드로 검색하고 로그를 선택합니다.</li><li>학습 센터에서 대표 패턴의 정답을 지정합니다.</li><li>학습 후 새 모델을 적용합니다.</li></ol><p class="dim">샘플 체험: 샘플 로그 → 학습 센터 → 예시 정답 적용 → 학습 → 버전 적용.</p><p class="dim">개인용 로컬 앱입니다. 기본 규칙과 모델 결과는 실제 장애 영향도와 다를 수 있습니다. 공유 서버용 인증 기능은 아직 없습니다.</p>',
       );
       return;
     }
     if (a === "upload") {
-      if (s.busy) throw Error("진행 중인 작업이 끝난 뒤 업로드하세요.");
+      if (s.busy) throw Error("진행 중인 작업이 끝난 뒤 로그를 불러오세요.");
       if (!s.profile) throw Error("먼저 프로필을 만드세요.");
       uploadDialog();
       return;
