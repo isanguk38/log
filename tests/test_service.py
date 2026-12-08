@@ -100,6 +100,16 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result['samples'],12)
         self.assertEqual(self.service.overview(self.profile)['models'][0]['metrics']['samples'],3)
 
+    def test_delete_removes_profile_models_and_runs_without_touching_other_profiles(self):
+        self.demo()
+        model = self.wait(self.service.train_job(self.profile))['model']
+        self.wait(self.service.activate(self.profile, model))
+        self.service.delete_profile(self.profile)
+        self.assertEqual([p['id'] for p in self.service.profiles()], [self.other])
+        with self.service.db() as db:
+            for table in ('uploads', 'events', 'models', 'runs', 'predictions', 'labels', 'label_audit', 'jobs'):
+                self.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
+
     def test_user_gap_split_and_request_not_user(self):
         raw='\n'.join(json.dumps({'timestamp':t,'message':'ok','level':'INFO','userId':'42','requestId':r,'path':'/api/check'}) for t,r in [('2026-12-08T00:00:00Z','a'),('2026-12-08T00:31:00Z','b')])
         self.upload(raw)

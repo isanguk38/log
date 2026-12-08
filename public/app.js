@@ -81,7 +81,18 @@ function config() {
     ? JSON.parse(s.profile.config)
     : { mapping: {}, offset: 540, encoding: "utf-8-sig" };
 }
+let renderedProfile, renderedView, resetTableScroll = false;
 function render() {
+  const oldTable = $(".table-scroll");
+  const oldDetail = $(".detail");
+  const sameWorkspace = renderedProfile === s.profile?.id && renderedView === s.view;
+  const tableTop = sameWorkspace && !resetTableScroll ? oldTable?.scrollTop || 0 : 0;
+  const tableLeft = sameWorkspace ? oldTable?.scrollLeft || 0 : 0;
+  const detailTop = sameWorkspace && oldDetail && oldDetail.dataset.event === s.selected?.id ? oldDetail.scrollTop : 0;
+  const focusedRow = document.activeElement?.closest("tr[data-id]")?.dataset.id;
+  renderedProfile = s.profile?.id;
+  renderedView = s.view;
+  resetTableScroll = false;
   const names = {
     explorer: "로그 탐색기",
     incidents: "발견된 패턴",
@@ -98,20 +109,24 @@ function render() {
       <button data-action="new-profile" class="text-button">＋ 새 프로필</button>
     </div>
     <nav aria-label="분석 메뉴">${navigation}</nav>
-    <button class="text-button sidebar-help" data-action="help">사용 안내</button>
+    <div class="sidebar-help">${s.profile ? '<button class="text-button" data-action="manage-profile">프로필 관리</button>' : ""}<button class="text-button" data-action="help">사용 안내</button></div>
   </aside>
-  <main><div class="content">
+  <main><div class="content workspace workspace-${s.view}">
     <section class="page-heading"><h1>${names[s.view]}</h1>${s.profile ? '<button class="primary" data-action="upload">＋ 로그 업로드</button>' : ""}</section>
     ${s.profile ? statusStrip() : ""}
     ${!s.profile ? welcome() : { explorer, incidents, flows, training }[s.view]()}
   </div></main><dialog id="modal" aria-labelledby="dialog-title"></dialog>`;
+  $(".table-scroll")?.scrollTo(tableLeft, tableTop);
+  $(".detail")?.scrollTo(0, detailTop);
+  if (focusedRow && sameWorkspace)
+    [...app.querySelectorAll("tr[data-id]")].find((row) => row.dataset.id === focusedRow)?.focus({ preventScroll: true });
 
 }
 function statusStrip() {
   const job = s.overview.jobs.find((j) =>
     ["running", "queued"].includes(j.status),
   );
-  return `<div class="status-strip"><div><i class="status-dot"></i><b>${esc(s.profile.name)}</b><span class="dim">${Number(s.profile.event_count || 0).toLocaleString()}개 로그</span></div><div><span class="dim">${job ? "작업 진행 " + job.progress + "%" : s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "미학습 · 기본 규칙 분석"}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
+  return `<div class="status-strip"><div><span class="dim">${job ? "작업 진행 " + job.progress + "%" : s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "미학습 · 기본 규칙 분석"}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
 }
 function welcome() {
   const action = s.profile ? "upload" : "new-profile";
@@ -119,15 +134,11 @@ function welcome() {
 
 }
 function stats() {
-  const r = s.result;
-  return `<div class="stats"><div class="stat"><span>검색된 로그</span><b>${r.total.toLocaleString()}</b></div>${Object.entries(
-    labels,
-  )
-    .map(
-      ([k, v]) =>
-        `<button class="stat ${k}" data-action="severity" data-value="${k}" aria-pressed="${s.query.severity === k}"><span><i></i>${v}</span><b>${(r.counts[k] || 0).toLocaleString()}</b></button>`,
-    )
-    .join("")}</div>`;
+  const severityOptions = [["", "전체"], ...Object.entries(labels)];
+  return `<div class="severity-strip" role="group" aria-label="심각도 필터">${severityOptions.map(([key, label]) => {
+    const count = key ? s.result.counts[key] || 0 : s.result.total;
+    return `<button type="button" class="severity-control ${key}" data-action="severity" data-value="${key}" aria-pressed="${(s.query.severity || "") === key}">${key ? "<i></i>" : ""}${label}${(!s.query.severity || key === s.query.severity) && key ? ` <b>${count.toLocaleString()}</b>` : ""}</button>`;
+  }).join("")}</div>`;
 }
 function chart() {
   const all = s.result.buckets;
@@ -163,38 +174,52 @@ function highlightMessage(message) {
     esc(message.slice(index + query.length));
 }
 
+let timeFiltersOpen = false;
+const extraFields = [
+  ["path", "API 경로"], ["identity", "식별자"], ["status", "응답 코드"], ["exclude", "제외 키워드"],
+];
+function appliedFilters() {
+  const values = [
+    ["time", "기간", [s.query.start, s.query.end].map((value) => value ? date(value, true) : "제한 없음").join(" ~ "), s.query.start || s.query.end],
+    ["source", "서버", s.query.source, s.query.source],
+    ...extraFields.map(([key, label]) => [key, label, s.query[key], s.query[key]]),
+    ["template", "패턴", s.query.template, s.query.template],
+  ].filter(([, , , active]) => active);
+  return values.length ? `<div class="applied-filters" aria-label="적용된 필터">${values.map(([key, label, value]) =>
+    `<button type="button" data-action="remove-filter" data-key="${key}" aria-label="${label} 필터 제거" title="${esc(value)}"><span>${label} · ${esc(value)}</span><span aria-hidden="true">×</span></button>`
+  ).join("")}</div>` : "";
+}
+
 function filters() {
-  return `<form id="filters" class="filters card"><div class="search-line"><label class="search"><span>⌕</span><input name="q" aria-label="메시지 검색" placeholder="메시지 키워드 검색…" value="${esc(s.query.q || "")}"></label><button class="primary">검색</button><button class="secondary" type="button" data-action="clear">초기화</button></div><div class="filter-grid"><label>시작 시각 · KST<input type="datetime-local" step="1" name="start" value="${esc(s.query.startLocal || "")}"></label><label>종료 시각 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.query.endLocal || "")}"></label><label>심각도<select name="severity"><option value="">전체 심각도</option>${Object.entries(
-    labels,
-  )
-    .map(
-      ([k, v]) =>
-        `<option value="${k}" ${s.query.severity === k ? "selected" : ""}>${v}</option>`,
-    )
-    .join(
-      "",
-    )}</select></label><label>서버<select name="source"><option value="">전체 서버</option>${s.result.sources.map((v) => `<option ${s.query.source === v ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label></div><details id="advanced-filters" class="advanced-filters" ${advancedFiltersOpen || ["path", "identity", "status", "exclude"].some((key) => s.query[key]) ? "open" : ""}><summary>추가 필터</summary><div class="filter-grid">${[
-    ["path", "API 경로", "/api/orders"],
-    ["identity", "식별자 · 정확히 일치", "user / session / trace / IP"],
-    ["status", "응답 코드", "500"],
-    ["exclude", "제외 키워드", "healthcheck"],
-  ]
-    .map(
-      ([k, n, p]) =>
-        `<label>${n}<input name="${k}" placeholder="${p}" value="${esc(s.query[k] || "")}"></label>`,
-    )
-    .join(
-      "",
-    )}</div></details>${s.query.template ? '<p class="dim">선택한 패턴 필터 적용 중 · 초기화로 해제</p>' : ""}</form>`;
+  const rangeLabel = [s.query.start, s.query.end].filter(Boolean).map((value) => date(value, true)).join(" ~ ");
+  return `<form id="filters" class="query-bar">
+    <input name="q" type="search" aria-label="메시지 검색" placeholder="로그 메시지 검색" value="${esc(s.query.q || "")}">
+    <details id="time-filters" ${timeFiltersOpen ? "open" : ""}><summary>${esc(rangeLabel || "전체 기간")}</summary>
+      <div class="query-fields time-fields">
+        <label>시작 · KST<input type="datetime-local" step="1" name="start" value="${esc(s.query.startLocal || "")}"></label>
+        <label>종료 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.query.endLocal || "")}"></label>
+        <button class="secondary" type="submit">기간 적용</button>
+      </div>
+    </details>
+    <details id="advanced-filters" ${advancedFiltersOpen ? "open" : ""}><summary>필터</summary>
+      <div class="query-fields">
+        <label>서버<select name="source"><option value="">전체 서버</option>${s.result.sources.map((source) => `<option ${s.query.source === source ? "selected" : ""}>${esc(source)}</option>`).join("")}</select></label>
+        ${extraFields.map(([key, label]) => `<label>${label}<input name="${key}" value="${esc(s.query[key] || "")}"></label>`).join("")}
+        <button class="secondary" type="submit">필터 적용</button>
+      </div>
+    </details>
+    <button class="primary" type="submit">검색</button>
+    <button class="text-button" type="button" data-action="clear">초기화</button>
+  </form>`;
 }
 function explorer() {
   if (!Number(s.profile.event_count)) return welcome();
   const r = s.result;
-  return `${filters()}${stats()}${chart()}<div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="section-title"><h3>로그 <small>${r.total.toLocaleString()}개 결과</small></h3></div><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total}</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+  return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
 function detail() {
   const e = s.selected;
-  return `<aside class="card detail"><div class="section-title"><h3>로그 상세</h3><button class="icon-button" data-action="close-detail" aria-label="상세 닫기">×</button></div><div class="detail-content">${badge(e.severity)}<p class="reason">${esc(e.reason)}</p>${e.score !== null ? `<span class="dim">모델 점수 ${Number(e.score).toFixed(3)} · 확률 보정 전</span>` : ""}<dl>${[
+  return `<aside class="detail" data-event="${e.id}" aria-label="로그 상세"><div class="section-title"><h3>로그 상세</h3><button class="icon-button" data-action="close-detail" aria-label="상세 닫기">×</button></div><div class="detail-content">${badge(e.severity)}<p class="reason">${esc(e.reason)}</p>${e.score !== null ? `<span class="dim">모델 점수 ${Number(e.score).toFixed(3)} · 확률 보정 전</span>` : ""}<dl>${[
     ["시각", date(e.ts, true)],
     ["파일", e.filename + " : " + e.line],
     ["사용자", e.user],
@@ -213,7 +238,14 @@ function detail() {
 }
 function incidents() {
   if (!Number(s.profile.event_count)) return welcome();
-  return `<div class="info-banner">ⓘ 유사 메시지를 묶은 결과입니다. 반복 건수는 실제 이벤트 수이며 장애 원인을 자동 확정하지 않습니다.</div><section class="pattern-grid">${s.patterns.map((p) => `<article class="card pattern-card"><div class="pattern-top">${badge(p.severity)}<b>${p.count.toLocaleString()}<small>건</small></b></div><h3>${esc(p.template)}</h3><p>${esc(p.event.reason)}</p><div class="pattern-meta"><span>${date(p.first, true)} ~ ${date(p.last, true)}</span><span>검토 ${p.reviewed}/${p.count}</span></div><div class="pattern-actions"><button class="secondary small" data-action="pattern" data-id="${p.event.id}">관련 로그</button><button class="text-button" data-action="select" data-id="${p.event.id}">분류 검토</button></div></article>`).join("")}</section>`;
+  return `<section class="pattern-list" aria-label="발견된 패턴">${s.patterns.map((pattern) =>
+    `<article class="pattern-row">
+      <div>${badge(pattern.severity)}</div>
+      <div class="pattern-description"><h2>${esc(pattern.template)}</h2><p>${esc(pattern.event.reason)}</p><span class="dim">${date(pattern.first, true)} ~ ${date(pattern.last, true)} · 검토 ${pattern.reviewed}/${pattern.count}</span></div>
+      <strong>${pattern.count.toLocaleString()}건</strong>
+      <div class="pattern-actions"><button class="secondary small" data-action="pattern" data-id="${pattern.event.id}">관련 로그</button><button class="text-button" data-action="select" data-id="${pattern.event.id}">분류 검토</button></div>
+    </article>`
+  ).join("") || '<p class="empty">발견된 패턴이 없습니다.</p>'}</section>`;
 }
 function flows() {
   if (!Number(s.profile.event_count)) return welcome();
@@ -538,6 +570,37 @@ app.addEventListener("click", async (event) => {
       );
       return;
     }
+    if (a === "manage-profile") {
+      const running = s.overview.jobs.some((job) => ["queued", "running"].includes(job.status));
+      modal(`<h2>프로필 삭제</h2><p><strong>${esc(s.profile.name)}</strong></p>
+        <p class="dim">로그 ${s.profile.event_count.toLocaleString()}개, 라벨 ${s.profile.label_count.toLocaleString()}개, 모델 ${s.overview.models.length}개와 분석 기록을 함께 삭제합니다. 삭제한 데이터는 복구할 수 없습니다.</p>
+        ${running ? '<p class="dim">실행 중인 작업이 끝난 뒤 삭제할 수 있습니다.</p>' : ""}
+        <div class="modal-actions"><button class="secondary" data-action="close-modal">취소</button><button class="danger-button" data-action="delete-profile" ${running || s.busy ? "disabled" : ""}>프로필 삭제</button></div>`);
+      return;
+    }
+    if (a === "delete-profile") {
+      b.disabled = true;
+      try {
+        await api(ep("delete"), {});
+      } catch (error) {
+        b.disabled = false;
+        throw error;
+      }
+      s.profiles = await api("profiles");
+      s.profile = s.profiles[0] || null;
+      s.selected = null;
+      s.context = [];
+      s.query = {};
+      s.patterns = [];
+      s.flow = null;
+      s.overview = { jobs: [], models: [], uploads: [], runs: [] };
+      s.result = null;
+      s.offset = 0;
+      s.view = "explorer";
+      await refresh();
+      toast("프로필을 삭제했습니다.");
+      return;
+    }
     if (a === "help") {
       modal(
         '<h2>업로드에서 학습까지</h2><ol class="help-list"><li>프로필을 만들고 로그를 업로드합니다.</li><li>필드와 시간대 미리보기를 확인합니다.</li><li>시간·키워드로 검색하고 로그를 선택합니다.</li><li>학습 센터에서 대표 패턴의 정답을 지정합니다.</li><li>학습 후 새 모델을 적용합니다.</li></ol><p class="dim">샘플 체험: 샘플 로그 → 학습 센터 → 예시 정답 적용 → 학습 → 버전 적용.</p><p class="dim">개인용 로컬 앱입니다. 기본 규칙과 모델 결과는 실제 장애 영향도와 다를 수 있습니다. 공유 서버용 인증 기능은 아직 없습니다.</p>',
@@ -578,7 +641,17 @@ app.addEventListener("click", async (event) => {
       await refresh();
       return;
     }
+    if (a === "remove-filter") {
+      const key = b.dataset.key;
+      for (const name of key === "time" ? ["start", "end", "startLocal", "endLocal"] : [key])
+        delete s.query[name];
+      s.offset = 0;
+      resetTableScroll = true;
+      await refresh();
+      return;
+    }
     if (a === "clear") {
+      resetTableScroll = true;
       s.query = {};
       s.offset = 0;
       s.selected = null;
@@ -586,12 +659,14 @@ app.addEventListener("click", async (event) => {
       return;
     }
     if (a === "severity") {
+      resetTableScroll = true;
       s.query.severity = s.query.severity === b.dataset.value ? "" : b.dataset.value;
       s.offset = 0;
       await refresh();
       return;
     }
     if (a === "bucket") {
+      resetTableScroll = true;
       s.query.start = b.dataset.start;
       s.query.end = new Date(
         new Date(b.dataset.end).getTime() + 60000,
@@ -605,6 +680,7 @@ app.addEventListener("click", async (event) => {
       return;
     }
     if (a === "page") {
+      resetTableScroll = true;
       s.offset = Math.max(0, s.offset + Number(b.dataset.dir) * 60);
       await refresh();
       return;
@@ -668,14 +744,19 @@ app.addEventListener("submit", async (event) => {
     }
     if (form.id === "filters") {
       const f = new FormData(form);
-      s.query = Object.fromEntries([...f].filter(([, v]) => v));
+      const query = Object.fromEntries([...f].filter(([, value]) => value));
+      if (s.query.severity) query.severity = s.query.severity;
+      if (s.query.template) query.template = s.query.template;
       for (const k of ["start", "end"])
         if (f.get(k)) {
-          s.query[k + "Local"] = f.get(k);
-          s.query[k] = new Date(f.get(k) + "+09:00").toISOString();
+          query[k + "Local"] = f.get(k);
+          query[k] = new Date(f.get(k) + "+09:00").toISOString();
         }
-      if (s.query.start && s.query.end && s.query.start >= s.query.end)
+      if (query.start && query.end && query.start >= query.end)
         throw Error("종료 시각은 시작 시각보다 뒤여야 합니다.");
+      s.query = query;
+      timeFiltersOpen = advancedFiltersOpen = false;
+      resetTableScroll = true;
       s.offset = 0;
       s.selected = null;
       await refresh();
@@ -737,6 +818,8 @@ app.addEventListener("input", (event) => {
 app.addEventListener("toggle", (event) => {
   if (event.target.id === "advanced-filters" && event.target.isConnected)
     advancedFiltersOpen = event.target.open;
+  if (event.target.id === "time-filters" && event.target.isConnected)
+    timeFiltersOpen = event.target.open;
 }, true);
 app.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches("tr[data-action]"))

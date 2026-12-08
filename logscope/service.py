@@ -61,6 +61,24 @@ class Service:
         with self.db() as db: db.execute('INSERT INTO profiles VALUES(?,?,?,?,?,?)', (profile, name, dump(config), None, None, now()))
         return {'id': profile}
 
+    def delete_profile(self, profile):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM profiles WHERE id=?', (profile,)).fetchone():
+                raise ValueError('프로필을 찾을 수 없습니다.')
+            if db.execute("SELECT 1 FROM jobs WHERE profile=? AND status IN ('queued','running')", (profile,)).fetchone():
+                raise ValueError('실행 중인 작업이 끝난 뒤 삭제하세요.')
+            db.execute('DELETE FROM predictions WHERE run IN (SELECT id FROM runs WHERE profile=?)', (profile,))
+            db.execute('DELETE FROM labels WHERE profile=?', (profile,))
+            db.execute('DELETE FROM label_audit WHERE profile=?', (profile,))
+            db.execute('DELETE FROM events WHERE profile=?', (profile,))
+            db.execute('DELETE FROM uploads WHERE profile=?', (profile,))
+            db.execute('DELETE FROM models WHERE profile=?', (profile,))
+            db.execute('DELETE FROM runs WHERE profile=?', (profile,))
+            db.execute('DELETE FROM jobs WHERE profile=?', (profile,))
+            db.execute('DELETE FROM profiles WHERE id=?', (profile,))
+        return {'id': profile}
+
     def profiles(self):
         with self.db() as db:
             return [dict(r) for r in db.execute('''SELECT p.*,(SELECT count(*) FROM events WHERE profile=p.id) event_count,
@@ -100,8 +118,12 @@ class Service:
         return {'mapping': mapping, 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'rows': rows[:8]}
 
     def job(self, profile, kind, task):
-        self.profile(profile); job = uid()
-        with self.db() as db: db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)', (job, profile, kind, 'queued', 0, None, None, now()))
+        job = uid()
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM profiles WHERE id=?', (profile,)).fetchone():
+                raise ValueError('프로필을 찾을 수 없습니다.')
+            db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)', (job, profile, kind, 'queued', 0, None, None, now()))
         self.pool.submit(self.work, job, task)
         return {'job': job}
 

@@ -87,7 +87,8 @@ def handler(service):
                                 result = [dict(r) for r in db.execute('SELECT p.*,e.body FROM predictions p JOIN events e ON p.event=e.id JOIN runs r ON r.id=p.run WHERE r.profile=? AND p.run=? LIMIT 200', (profile,run))]
                         else: raise ValueError('지원하지 않는 API입니다.')
                     else:
-                        if action == 'preview': result = service.preview(profile,body)
+                        if action == 'delete': result = service.delete_profile(profile)
+                        elif action == 'preview': result = service.preview(profile,body)
                         elif action == 'upload': result = service.upload(profile,body)
                         elif action == 'config': result = service.config(profile,body)
                         elif action == 'label': result = service.label(profile,body)
