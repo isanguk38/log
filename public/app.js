@@ -1,0 +1,671 @@
+const app = document.querySelector("#app"),
+  $ = (v) => document.querySelector(v);
+const esc = (v) =>
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const labels = {
+  critical: "심각",
+  warning: "경고",
+  normal: "정상",
+  unknown: "판단 보류",
+};
+const fields = {
+  time: "시간",
+  level: "레벨",
+  message: "메시지",
+  user: "사용자 ID",
+  session: "세션 ID",
+  trace: "Trace ID",
+  request: "Request ID",
+  ip: "IP",
+  path: "API 경로",
+  method: "메서드",
+  status: "응답 코드",
+  duration: "응답 시간",
+};
+const s = {
+  profiles: [],
+  profile: null,
+  view: "explorer",
+  result: null,
+  overview: { models: [], jobs: [], uploads: [], runs: [] },
+  patterns: [],
+  flow: null,
+  selected: null,
+  context: [],
+  query: {},
+  offset: 0,
+  busy: false,
+};
+let timer,
+  revision = 0;
+async function api(path, body) {
+  const r = await fetch("/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json();
+  if (!r.ok) throw Error(data.error || "요청 실패");
+  return data;
+}
+const ep = (a) => "profiles/" + s.profile.id + "/" + a;
+function toast(message, error = false) {
+  $("#toast").textContent = message;
+  $("#toast").className = "show " + (error ? "error" : "");
+  clearTimeout(timer);
+  timer = setTimeout(() => ($("#toast").className = ""), 6000);
+}
+const badge = (k) => `<span class="badge ${k}"><i></i>${labels[k] || k}</span>`;
+function date(value, full = false) {
+  if (!value) return "시간 미해석";
+  const d = new Date(value);
+  return isNaN(d)
+    ? value
+    : new Intl.DateTimeFormat("ko-KR", {
+        timeZone: "Asia/Seoul",
+        ...(full ? { month: "2-digit", day: "2-digit" } : {}),
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).format(d);
+}
+function config() {
+  return s.profile
+    ? JSON.parse(s.profile.config)
+    : { mapping: {}, offset: 540, encoding: "utf-8-sig" };
+}
+function render() {
+  const names = {
+    explorer: "로그 탐색기",
+    incidents: "발견된 패턴",
+    flows: "API 호출 흐름",
+    training: "학습 센터",
+  };
+  const titles = {
+    explorer: "로그 속에서, 필요한 순간을 찾으세요.",
+    incidents: "반복되는 기록에서 패턴을 발견하세요.",
+    flows: "요청이 이어지는 흐름을 따라가세요.",
+    training: "정답이 쌓일수록, 내 서비스에 가까워집니다.",
+  };
+  app.innerHTML = `<aside class="sidebar"><a class="brand" href="/"><b class="logo">▥</b> LOG<span>SCOPE</span></a><div class="nav-caption">WORKSPACE</div><div class="profile-select"><label>분석 프로필<select id="profile">${s.profiles.map((p) => `<option value="${p.id}" ${p.id === s.profile?.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label><button data-action="new-profile" class="text-button">＋ 새 프로필</button></div><nav>${Object.entries(
+    names,
+  )
+    .map(
+      ([k, v], i) =>
+        `<button data-action="nav" data-view="${k}" class="nav ${s.view === k ? "active" : ""}"><span>${["⌕", "◈", "⌘", "✧"][i]}</span>${v}${k === "training" ? "<small>CPU</small>" : ""}</button>`,
+    )
+    .join(
+      "",
+    )}</nav><div class="side-note"><span class="eyebrow">YOUR DATA, YOUR MODEL</span><h3>서비스마다 다른 로그.<br>모델도 각각 다르게.</h3><p>정답을 검토하고 학습시키세요.<br>이 프로필에만 반영됩니다.</p><span class="local"><i></i> LOCAL WORKSPACE</span></div><div class="side-bottom"><b>L</b><div>로컬 분석가<small>데이터는 이 PC에 저장</small></div></div></aside><main><header><span>워크스페이스 <em>/</em> ${esc(s.profile?.name || "시작하기")}</span><div><span class="local-pill">외부 AI 전송 없음</span><button class="icon-button" data-action="help" aria-label="사용 안내">?</button></div></header><div class="content"><section class="page-heading"><div><span class="eyebrow cyan">PROFILE-BASED LOG INTELLIGENCE</span><h1>${titles[s.view]}</h1><p>시간으로 좁히고, 근거로 판단하세요. 원문은 언제나 함께 남습니다.</p></div><button class="primary" data-action="upload">＋ 로그 업로드</button></section>${s.profile ? statusStrip() : ""}${!s.profile ? welcome() : { explorer, incidents, flows, training }[s.view]()}<footer><span>LOGSCOPE <em>·</em> 로그를 읽는 더 나은 방법</span><span>표시 시각 Asia/Seoul · CPU 학습 · 로컬 저장</span></footer></div></main><dialog id="modal"></dialog>`;
+}
+function statusStrip() {
+  const job = s.overview.jobs.find((j) =>
+    ["running", "queued"].includes(j.status),
+  );
+  return `<div class="status-strip"><div><i class="status-dot"></i><b>${esc(s.profile.name)}</b><span class="dim">${Number(s.profile.event_count || 0).toLocaleString()}개 로그</span></div><div><span class="dim">${job ? "작업 진행 " + job.progress + "%" : s.profile.active_model ? "활성 모델 " + s.profile.active_model.slice(0, 8) : "미학습 · 기본 규칙 분석"}</span><button class="text-button" data-action="refresh">새로고침</button></div></div>`;
+}
+function welcome() {
+  return `<section class="empty card"><div class="empty-icon">▥</div><h2>${s.profile ? "첫 로그를 넣어 시작하세요." : "서비스마다 독립된 분석 공간."}</h2><p>텍스트 로그와 JSON Lines를 지원합니다.<br>실제 파일이 없어도 샘플로 검색·분류·학습을 체험할 수 있어요.</p><div><button class="primary" data-action="demo">샘플 로그로 체험</button><button class="secondary" data-action="${s.profile ? "upload" : "new-profile"}">${s.profile ? "내 로그 업로드" : "첫 프로필 만들기"}</button></div><div class="empty-steps"><span>01 파일 업로드</span><span>02 시간·필드 확인</span><span>03 검색·분류·학습</span></div></section>`;
+}
+function stats() {
+  const r = s.result;
+  return `<div class="stats"><div class="stat"><span>검색된 로그</span><b>${r.total.toLocaleString()}<small>EVENTS</small></b><p>현재 필터 기준</p></div>${Object.entries(
+    labels,
+  )
+    .map(
+      ([k, v]) =>
+        `<button class="stat ${k}" data-action="severity" data-value="${k}"><span><i></i>${v}</span><b>${(r.counts[k] || 0).toLocaleString()}</b><p>${k === "unknown" ? "검토가 필요한 기록" : k === "critical" ? "영향 범위를 확인하세요" : k === "warning" ? "확인이 필요한 기록" : "정상으로 분류된 기록"}</p></button>`,
+    )
+    .join("")}</div>`;
+}
+function chart() {
+  const all = s.result.buckets;
+  if (!all.length) return "";
+  const stride = Math.max(1, Math.ceil(all.length / 70)),
+    bs = [];
+  for (let i = 0; i < all.length; i += stride) {
+    const a = all.slice(i, i + stride);
+    bs.push({
+      time: a[0].time,
+      last: a.at(-1).time,
+      ...Object.fromEntries(
+        Object.keys(labels).map((k) => [
+          k,
+          a.reduce((n, b) => n + (b[k] || 0), 0),
+        ]),
+      ),
+    });
+  }
+  const max = Math.max(
+    ...bs.map((b) => Object.keys(labels).reduce((n, k) => n + b[k], 0)),
+    1,
+  );
+  return `<section class="card chart-card"><div class="section-title"><h3>발생 타임라인 <small>구간을 누르면 해당 시간으로 좁힙니다</small></h3><span class="dim">분 단위 집계</span></div><div class="chart">${bs.map((b) => `<button class="chart-bar" data-action="bucket" data-start="${b.time}:00Z" data-end="${b.last}:00Z" title="${date(b.time + ":00Z")}">${["normal", "unknown", "warning", "critical"].map((k) => `<i class="${k}" style="height:${(b[k] / max) * 100}%"></i>`).join("")}</button>`).join("")}</div><div class="chart-times"><span>${date(all[0].time + ":00Z", true)}</span><span>${date(all.at(-1).time + ":00Z", true)}</span></div></section>`;
+}
+function filters() {
+  return `<form id="filters" class="filters card"><div class="search-line"><label class="search"><span>⌕</span><input name="q" placeholder="메시지 키워드 검색…" value="${esc(s.query.q || "")}"></label><button class="primary">검색</button><button class="secondary" type="button" data-action="clear">초기화</button></div><div class="filter-grid"><label>시작 시각 · KST<input type="datetime-local" step="1" name="start" value="${esc(s.query.startLocal || "")}"></label><label>종료 시각 · 미포함<input type="datetime-local" step="1" name="end" value="${esc(s.query.endLocal || "")}"></label><label>심각도<select name="severity"><option value="">전체 심각도</option>${Object.entries(
+    labels,
+  )
+    .map(
+      ([k, v]) =>
+        `<option value="${k}" ${s.query.severity === k ? "selected" : ""}>${v}</option>`,
+    )
+    .join(
+      "",
+    )}</select></label><label>서버<select name="source"><option value="">전체 서버</option>${s.result.sources.map((v) => `<option ${s.query.source === v ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>${[
+    ["path", "API 경로", "/api/orders"],
+    ["identity", "식별자 · 정확히 일치", "user / session / trace / IP"],
+    ["status", "응답 코드", "500"],
+    ["exclude", "제외 키워드", "healthcheck"],
+  ]
+    .map(
+      ([k, n, p]) =>
+        `<label>${n}<input name="${k}" placeholder="${p}" value="${esc(s.query[k] || "")}"></label>`,
+    )
+    .join(
+      "",
+    )}</div>${s.query.template ? '<p class="dim">선택한 패턴 필터 적용 중 · 초기화로 해제</p>' : ""}</form>`;
+}
+function explorer() {
+  if (!Number(s.profile.event_count)) return welcome();
+  const r = s.result;
+  return `${stats()}${chart()}${filters()}<div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="section-title"><h3>로그 스트림 <small>${r.total.toLocaleString()}개 결과</small></h3><span class="dim">원본 레벨 ≠ 분석 심각도</span></div><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${date(e.ts)}<small>${esc(e.ts?.slice(0, 10) || "해석 실패")}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${esc(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total}</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
+}
+function detail() {
+  const e = s.selected;
+  return `<aside class="card detail"><div class="section-title"><h3>로그 상세</h3><button class="icon-button" data-action="close-detail" aria-label="상세 닫기">×</button></div><div class="detail-content">${badge(e.severity)}<p class="reason">${esc(e.reason)}</p>${e.score !== null ? `<span class="dim">모델 점수 ${Number(e.score).toFixed(3)} · 확률 보정 전</span>` : ""}<dl>${[
+    ["시각", date(e.ts, true)],
+    ["파일", e.filename + " : " + e.line],
+    ["사용자", e.user],
+    ["세션", e.session],
+    ["Trace", e.trace],
+    ["Request", e.request],
+    ["IP", e.ip],
+    ["API", e.method + " " + e.path],
+    ["응답", e.status],
+    ["소요시간", e.duration ? e.duration + " (원본 단위)" : ""],
+  ]
+    .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v || "—")}</dd></div>`)
+    .join(
+      "",
+    )}</dl><h4>원본 로그</h4><pre>${esc(e.raw)}</pre><h4>검토 정답</h4><p class="dim">정답은 예측과 별도로 저장합니다.</p><div class="label-buttons">${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${e.label === k ? "chosen" : ""}" data-action="label" data-value="${k}" data-id="${e.id}">${labels[k]}</button>`).join("")}</div><label class="check-label"><input id="label-scope" type="checkbox"> 같은 패턴 전체에 적용</label>${e.label ? `<button class="text-button" data-action="label" data-id="${e.id}" data-value="">확정 정답 해제</button>` : ""}<h4>앞뒤 문맥 · 같은 파일</h4><div class="context">${s.context.map((c) => `<div class="${c.id === e.id ? "current" : ""}"><span>${date(c.ts)}</span><p>${esc(c.message)}</p></div>`).join("")}</div></div></aside>`;
+}
+function incidents() {
+  if (!Number(s.profile.event_count)) return welcome();
+  return `<div class="info-banner">ⓘ 유사 메시지를 묶은 결과입니다. 반복 건수는 실제 이벤트 수이며 장애 원인을 자동 확정하지 않습니다.</div><section class="pattern-grid">${s.patterns.map((p) => `<article class="card pattern-card"><div class="pattern-top">${badge(p.severity)}<b>${p.count.toLocaleString()}<small>건</small></b></div><h3>${esc(p.template)}</h3><p>${esc(p.event.reason)}</p><div class="pattern-meta"><span>${date(p.first, true)} ~ ${date(p.last, true)}</span><span>검토 ${p.reviewed}/${p.count}</span></div><div class="pattern-actions"><button class="secondary small" data-action="pattern" data-id="${p.event.id}">관련 로그</button><button class="text-button" data-action="select" data-id="${p.event.id}">분류 검토</button></div></article>`).join("")}</section>`;
+}
+function flows() {
+  if (!Number(s.profile.event_count)) return welcome();
+  const f = s.flow;
+  return `<div class="flow-controls card"><div><h3>흐름을 연결할 식별 기준</h3><p>필드의 의미를 선택하세요. 값이 UUID라는 이유만으로 사용자라고 추정하지 않습니다.</p></div><select id="flow-identity">${[
+    ["user", "사용자 ID"],
+    ["session", "세션 ID"],
+    ["trace", "Trace ID"],
+    ["request", "Request ID"],
+    ["ip", "IP 주소"],
+  ]
+    .map(
+      ([k, v]) =>
+        `<option value="${k}" ${f?.identity === k ? "selected" : ""}>${v}</option>`,
+    )
+    .join(
+      "",
+    )}</select></div><div class="info-banner">${f?.identity === "ip" ? "IP가 같아도 같은 사용자는 아닐 수 있습니다." : "시간순 인접 호출은 인과 관계를 의미하지 않습니다."} 사용자/IP 기준은 30분 비활동 시 구간을 나눕니다. 식별자·시간 누락 ${f?.missing || 0}건 제외.</div>${
+    f?.groups.length
+      ? `<div class="flow-summary"><b>${f.total_groups}개 흐름</b><span class="dim">최대 200개 구간 · 구간당 최대 200개 이벤트</span></div>${f.groups
+          .map(
+            (g) =>
+              `<details class="card flow-card"><summary><span class="flow-avatar">⌘</span><div><b>${esc(g.identity)} <small>구간 ${g.part}</small></b><span>${date(g.first, true)} ~ ${date(g.last, true)}</span></div><span class="flow-count">${g.count}개 이벤트 ${g.critical ? `<em>심각 ${g.critical}</em>` : ""}</span></summary><div class="flow-chain">${
+                g.events
+                  .filter((e) => e.path)
+                  .map(
+                    (e) =>
+                      `<button class="flow-node ${e.severity}" data-action="select" data-id="${e.id}"><time>${date(e.ts)}</time><b>${esc(e.method)} ${esc(e.path)}</b><span>${esc(e.status || "응답 없음")} · ${labels[e.severity]}</span></button>`,
+                  )
+                  .join("") || '<p class="dim">추출된 API 경로가 없습니다.</p>'
+              }</div>${g.truncated ? '<p class="dim">검색에서 식별자로 전체 기록을 확인하세요.</p>' : ""}</details>`,
+          )
+          .join(
+            "",
+          )}<section class="card transitions"><div class="section-title"><h3>자주 이어지는 API</h3><span class="dim">같은 식별 구간 내 인접 호출</span></div>${f.transitions.map((t) => `<div><code>${esc(t.from)}</code><span>다음</span><code>${esc(t.to)}</code><b>${t.count}회</b></div>`).join("") || '<p class="padded dim">연속 호출이 없습니다.</p>'}</section>`
+      : '<section class="card empty"><h2>이 기준으로 연결할 기록이 없습니다.</h2><p>다른 식별 기준을 선택하거나 필드 매핑을 확인하세요.</p></section>'
+  }`;
+}
+function training() {
+  return `<div class="training-grid"><section class="card train-action"><span class="eyebrow cyan">HUMAN-REVIEWED LEARNING</span><h2>새 로그는 더하고,<br>이전 학습은 이어가세요.</h2><p>기존 정답과 새 정답을 합쳐 새 모델을 만듭니다. 중복 패턴은 제한하고 예측을 정답으로 자동 사용하지 않습니다.</p><div class="train-facts"><div><b>${s.profile.label_count || 0}</b><span>확정 이벤트</span></div><div><b>${s.overview.models.length}</b><span>모델 버전</span></div></div><p class="dim">정상·경고·심각 각각 서로 다른 패턴 2개 이상 필요합니다. 평가용 파일은 학습에서 제외합니다.</p><button class="primary wide" data-action="train">✧ 확정 데이터로 학습 / 재학습</button><button class="secondary wide" data-action="demo-labels">샘플의 예시 정답 적용</button><p class="footnote">예시 정답은 store-demo.jsonl에만 적용합니다. 실제 서비스 로그는 직접 검토하세요.</p></section><section class="card"><div class="section-title"><h3>모델 버전</h3><span class="dim">${s.overview.models.length}개</span></div><div class="model-list">${
+    s.overview.models
+      .map(
+        (m, i) =>
+          `<article class="model-item"><div><b>모델 ${s.overview.models.length - i}</b><code>${m.id.slice(0, 8)}</code><span class="${m.id === s.profile.active_model ? "active-tag" : "candidate-tag"}">${m.id === s.profile.active_model ? "활성" : "저장됨"}</span></div><p>${date(m.created, true)} · 학습 ${Object.values(m.metrics.training_counts || {}).reduce((a, b) => a + b, 0)}패턴 · 평가 ${m.metrics.samples}건</p><div class="metric-grid">${Object.entries(
+            m.metrics.classes || {},
+          )
+            .map(
+              ([k, v]) =>
+                `<div><span>${labels[k]}</span><b>${v.recall === null ? "—" : Math.round(v.recall * 100) + "%"}</b><small>재현율 · 표본 ${v.support}</small></div>`,
+            )
+            .join(
+              "",
+            )}</div><p class="footnote">${m.metrics.samples ? "별도 평가 파일 중 학습에 등장하지 않은 템플릿 기준입니다. 표본 구성을 확인하세요." : "독립 평가 데이터 없음 · 성능 검증 전입니다."}</p><button class="${m.id === s.profile.active_model ? "secondary" : "primary"} small" data-action="activate" data-id="${m.id}">${m.id === s.profile.active_model ? "이 모델로 재분석" : "이 버전 적용 · 재분석"}</button></article>`,
+      )
+      .join("") ||
+    '<div class="empty compact"><span class="empty-icon">✧</span><h3>아직 학습한 모델이 없습니다.</h3><p>대표 패턴의 정답을 확인한 뒤<br>첫 모델을 만들어 보세요.</p></div>'
+  }</div></section></div><section class="card review-list"><div class="section-title"><h3>대표 패턴 검토</h3><span class="dim">클릭하면 같은 패턴 전체의 정답을 지정합니다</span></div>${
+    s.patterns
+      .slice(0, 100)
+      .map(
+        (p) =>
+          `<div class="review-row"><div><code>${esc(p.template)}</code><small>${p.count}건 · ${p.event.role === "evaluation" ? "평가용" : "학습용"} · ${p.event.label ? labels[p.event.label] : "미확정"}</small></div><div>${["normal", "warning", "critical"].map((k) => `<button class="label-button ${k} ${p.event.label === k ? "chosen" : ""}" data-action="pattern-label" data-id="${p.event.id}" data-value="${k}">${labels[k]}</button>`).join("")}</div></div>`,
+      )
+      .join("") || '<p class="padded dim">로그를 먼저 업로드하세요.</p>'
+  }</section><section class="card"><div class="section-title"><h3>백그라운드 작업</h3></div>${s.overview.jobs.map((j) => `<div class="job-row"><span>${{ upload: "업로드·파싱", training: "모델 학습", analysis: "재분석" }[j.kind]}</span><b class="${j.status === "failed" ? "error-text" : ""}">${{ queued: "대기", running: "처리 중", succeeded: "완료", failed: "실패" }[j.status]} · ${j.progress}%</b><span>${esc(j.error || (j.result ? JSON.parse(j.result).message || "처리가 완료되었습니다." : ""))}</span></div>`).join("") || '<p class="padded dim">작업 기록 없음</p>'}</section><section class="card"><div class="section-title"><h3>업로드 이력</h3></div>${s.overview.uploads.map((u) => `<div class="upload-row"><b>${esc(u.name)}</b><span>${esc(u.source)} · ${u.role === "evaluation" ? "평가용" : "학습용"}</span><span>${u.count}건 / 해석 실패 ${u.errors}건</span></div>`).join("") || '<p class="padded dim">파일 없음</p>'}</section>`;
+}
+async function refresh() {
+  if (!s.profile) return render();
+  const rev = ++revision,
+    id = s.profile.id;
+  const q = new URLSearchParams(
+    Object.fromEntries(
+      Object.entries(s.query).filter(([k, v]) => v && !k.endsWith("Local")),
+    ),
+  );
+  q.set("offset", s.offset);
+  const [ps, r, o, p] = await Promise.all([
+    api("profiles"),
+    api(ep("events") + "?" + q),
+    api(ep("overview")),
+    api(ep("patterns")),
+  ]);
+  if (rev !== revision || s.profile?.id !== id) return;
+  s.profiles = ps;
+  s.profile = ps.find((p) => p.id === id);
+  s.result = r;
+  s.overview = o;
+  s.patterns = p;
+  if (s.view === "flows")
+    s.flow = await api(
+      ep("flows") + "?identity=" + (s.flow?.identity || "user"),
+    );
+  if (rev !== revision || s.profile?.id !== id) return;
+  if (s.selected)
+    s.selected =
+      r.rows.find((e) => e.id === s.selected.id) ||
+      p.map((p) => p.event).find((e) => e.id === s.selected.id) ||
+      s.selected;
+  render();
+}
+async function select(id) {
+  const e =
+    s.result?.rows.find((e) => e.id === id) ||
+    s.patterns.map((p) => p.event).find((e) => e.id === id) ||
+    s.flow?.groups.flatMap((g) => g.events).find((e) => e.id === id);
+  if (!e) return;
+  const profile = s.profile.id;
+  s.selected = e;
+  s.context = [];
+  s.view = "explorer";
+  render();
+  const rows = await api(ep("context") + "?event=" + id);
+  if (s.profile?.id === profile && s.selected?.id === id) {
+    s.context = rows;
+    render();
+  }
+}
+function modal(html) {
+  $("#modal").innerHTML =
+    `<div class="modal-content"><button class="modal-close icon-button" data-action="close-modal" aria-label="닫기">×</button>${html}</div>`;
+  $("#modal").showModal();
+}
+function uploadDialog() {
+  const c = config();
+  modal(
+    `<span class="eyebrow cyan">IMPORT LOG FILE</span><h2>로그를 분석 공간으로 가져오세요.</h2><p class="dim">텍스트·JSONL · 최대 20MB / 100,000 이벤트</p><form id="upload-form"><label class="drop-zone">＋ 파일 선택<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson"></label><span id="file-name" class="dim"></span><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
+      ["utf-8-sig", "UTF-8"],
+      ["cp949", "CP949"],
+      ["utf-16", "UTF-16"],
+    ]
+      .map(
+        ([k, v]) =>
+          `<option value="${k}" ${c.encoding === k ? "selected" : ""}>${v}</option>`,
+      )
+      .join("")}</select></label><label>원본 시간대<select name="offset">${[
+      [540, "한국 UTC+09"],
+      [0, "UTC"],
+      [480, "UTC+08"],
+      [-300, "UTC-05"],
+      [-480, "UTC-08"],
+    ]
+      .map(
+        ([k, v]) =>
+          `<option value="${k}" ${c.offset === k ? "selected" : ""}>${v}</option>`,
+      )
+      .join(
+        "",
+      )}</select></label></div><details class="mapping-details"><summary>필드 매핑 · 중첩 JSON은 request.userId 형식</summary><div class="form-grid">${Object.entries(
+      fields,
+    )
+      .map(
+        ([k, v]) =>
+          `<label>${v}<input name="map_${k}" value="${esc(c.mapping[k] || "")}"></label>`,
+      )
+      .join(
+        "",
+      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div id="preview-result"></div><div class="modal-actions"><button type="button" class="secondary" data-action="preview">자동 탐지·미리보기</button><button type="submit" class="primary" id="upload-submit" disabled>확인 후 업로드</button></div></form>`,
+  );
+}
+async function payload(suggest = false) {
+  const f = new FormData($("#upload-form")),
+    file = $("#log-file").files[0];
+  if (!file) throw Error("파일을 선택하세요.");
+  if (file.size > 20 * 1024 * 1024) throw Error("최대 20MB까지 지원합니다.");
+  const content = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",")[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  return {
+    content,
+    name: file.name,
+    source: f.get("source"),
+    role: f.get("role"),
+    suggest,
+    config: {
+      encoding: f.get("encoding"),
+      offset: Number(f.get("offset")),
+      mapping: Object.fromEntries(
+        Object.keys(fields).map((k) => [k, f.get("map_" + k)]),
+      ),
+    },
+  };
+}
+async function preview() {
+  const data = await payload(!$("#preview-result").dataset.ready),
+    result = await api(ep("preview"), data);
+  for (const [k, v] of Object.entries(result.mapping))
+    $("#upload-form").elements["map_" + k].value = v;
+  $("#preview-result").dataset.ready = "true";
+  $("#preview-result").innerHTML =
+    `<div class="preview-summary">${result.count}개 이벤트 · <b>${result.errors}개 해석 실패</b></div><div class="preview-rows">${result.rows.map((e) => `<div><span>${date(e.ts, true)} · ${esc(e.level)} · user: ${esc(e.user || "없음")}</span><code>${esc(e.message)}</code>${e.error ? `<b class="error-text">${esc(e.error)}</b>` : ""}</div>`).join("")}</div><p class="footnote">필드 매핑을 검토하세요. 수정 후 미리보기를 다시 확인할 수 있습니다. 실패 행도 보존하며 학습에서는 제외합니다.</p>`;
+  $("#upload-submit").disabled = false;
+}
+async function job(path, body) {
+  const id = s.profile.id,
+    result = await api(ep(path), body);
+  toast("백그라운드 작업을 시작했습니다.");
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 600));
+    const overview = await api("profiles/" + id + "/overview");
+    const j = overview.jobs.find((j) => j.id === result.job);
+    if (!j) throw Error("작업 상태를 찾지 못했습니다. 학습 센터를 확인하세요.");
+    if (s.profile.id === id) {
+      s.overview = overview;
+      await refresh();
+    }
+    if (j.status === "failed") throw Error(j.error);
+    if (j.status === "succeeded") {
+      const r = JSON.parse(j.result);
+      toast(r.message || "처리가 완료되었습니다.");
+      return r;
+    }
+  }
+}
+async function demo() {
+  if (!s.profile) {
+    const p = await api("profiles", { name: "스토어 · 샘플" });
+    s.profiles = await api("profiles");
+    s.profile = s.profiles.find((v) => v.id === p.id);
+  }
+  const sample = await fetch("/demo.json").then((r) => r.json()),
+    bytes = new TextEncoder().encode(
+      sample.events.map((e) => JSON.stringify(e)).join("\n"),
+    );
+  let binary = "";
+  bytes.forEach((b) => (binary += String.fromCharCode(b)));
+  await job("upload", {
+    content: btoa(binary),
+    name: "store-demo.jsonl",
+    source: "store-api-01",
+    role: "training",
+    config: config(),
+  });
+}
+async function demoLabels() {
+  const sample = await fetch("/demo.json").then((r) => r.json()),
+    examples = new Map(sample.examples.map((e) => [e.message, e.label]));
+  let n = 0;
+  for (const p of s.patterns) {
+    if (
+      p.event.filename !== "store-demo.jsonl" ||
+      !examples.has(p.event.message)
+    )
+      continue;
+    await api(ep("label"), {
+      event: p.event.id,
+      label: examples.get(p.event.message),
+      scope: "template",
+    });
+    n++;
+  }
+  if (!n) throw Error("샘플 로그를 먼저 불러오세요.");
+  toast(n + "개 샘플 패턴에 예시 정답을 적용했습니다.");
+  await refresh();
+}
+app.addEventListener("click", async (event) => {
+  const b = event.target.closest("[data-action]");
+  if (!b || b.disabled) return;
+  const a = b.dataset.action;
+  try {
+    if (a === "close-modal") {
+      $("#modal").close();
+      return;
+    }
+    if (a === "new-profile") {
+      if (s.busy) throw Error("진행 중인 작업이 끝난 뒤 프로필을 만드세요.");
+      modal(
+        '<span class="eyebrow cyan">NEW PROFILE</span><h2>독립된 분석 프로필 만들기</h2><p class="dim">서비스가 같다면 여러 서버의 로그를 하나의 프로필로 관리할 수 있습니다.</p><form id="profile-form"><label>프로필 이름<input name="name" placeholder="예: 스토어 API" maxlength="80" required autofocus></label><button class="primary wide">프로필 만들기</button></form>',
+      );
+      return;
+    }
+    if (a === "help") {
+      modal(
+        '<span class="eyebrow cyan">QUICK START</span><h2>업로드에서 학습까지</h2><ol class="help-list"><li>프로필을 만들고 로그를 업로드합니다.</li><li>필드와 시간대 미리보기를 확인합니다.</li><li>시간·키워드로 검색하고 로그를 선택합니다.</li><li>학습 센터에서 대표 패턴의 정답을 지정합니다.</li><li>학습 후 새 모델을 적용합니다.</li></ol><p class="dim">샘플 체험: 샘플 로그 → 학습 센터 → 예시 정답 적용 → 학습 → 버전 적용.</p><p class="dim">개인용 로컬 앱입니다. 기본 규칙과 모델 결과는 실제 장애 영향도와 다를 수 있습니다. 공유 서버용 인증 기능은 아직 없습니다.</p>',
+      );
+      return;
+    }
+    if (a === "upload") {
+      if (s.busy) throw Error("진행 중인 작업이 끝난 뒤 업로드하세요.");
+      if (!s.profile) throw Error("먼저 프로필을 만드세요.");
+      uploadDialog();
+      return;
+    }
+    if (a === "preview") {
+      b.disabled = true;
+      try {
+        await preview();
+      } finally {
+        b.disabled = false;
+      }
+      return;
+    }
+    if (a === "nav") {
+      s.view = b.dataset.view;
+      s.selected = null;
+      await refresh();
+      return;
+    }
+    if (a === "select") {
+      await select(b.dataset.id);
+      return;
+    }
+    if (a === "close-detail") {
+      s.selected = null;
+      render();
+      return;
+    }
+    if (a === "refresh") {
+      await refresh();
+      return;
+    }
+    if (a === "clear") {
+      s.query = {};
+      s.offset = 0;
+      s.selected = null;
+      await refresh();
+      return;
+    }
+    if (a === "severity") {
+      s.query.severity = b.dataset.value;
+      s.offset = 0;
+      await refresh();
+      return;
+    }
+    if (a === "bucket") {
+      s.query.start = b.dataset.start;
+      s.query.end = new Date(
+        new Date(b.dataset.end).getTime() + 60000,
+      ).toISOString();
+      const local = (t) =>
+        new Date(new Date(t).getTime() + 32400000).toISOString().slice(0, 19);
+      s.query.startLocal = local(s.query.start);
+      s.query.endLocal = local(s.query.end);
+      s.offset = 0;
+      await refresh();
+      return;
+    }
+    if (a === "page") {
+      s.offset = Math.max(0, s.offset + Number(b.dataset.dir) * 60);
+      await refresh();
+      return;
+    }
+    if (a === "pattern") {
+      s.query = {
+        template: s.patterns.find((p) => p.event.id === b.dataset.id).template,
+      };
+      s.view = "explorer";
+      s.offset = 0;
+      s.selected = null;
+      await refresh();
+      return;
+    }
+    if (a === "label" || a === "pattern-label") {
+      await api(ep("label"), {
+        event: b.dataset.id,
+        label: b.dataset.value || null,
+        scope:
+          a === "pattern-label" || $("#label-scope")?.checked
+            ? "template"
+            : "event",
+      });
+      toast("정답 저장 완료. 재학습 후 모델에 반영됩니다.");
+      await refresh();
+      return;
+    }
+    if (["train", "activate", "demo", "demo-labels"].includes(a)) {
+      if (s.busy) throw Error("진행 중인 작업을 먼저 완료하세요.");
+      s.busy = true;
+      b.disabled = true;
+      try {
+        if (a === "train") await job("train", {});
+        if (a === "activate") await job("activate", { model: b.dataset.id });
+        if (a === "demo") await demo();
+        if (a === "demo-labels") await demoLabels();
+      } finally {
+        s.busy = false;
+        if (b.isConnected) b.disabled = false;
+      }
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+app.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  try {
+    if (form.id === "profile-form") {
+      if (s.busy) throw Error("진행 중인 작업이 끝난 뒤 프로필을 만드세요.");
+      const p = await api("profiles", { name: new FormData(form).get("name") });
+      s.profiles = await api("profiles");
+      s.profile = s.profiles.find((v) => v.id === p.id);
+      s.query = {};
+      s.offset = 0;
+      s.selected = null;
+      await refresh();
+      toast("분석 프로필을 만들었습니다.");
+    }
+    if (form.id === "filters") {
+      const f = new FormData(form);
+      s.query = Object.fromEntries([...f].filter(([, v]) => v));
+      for (const k of ["start", "end"])
+        if (f.get(k)) {
+          s.query[k + "Local"] = f.get(k);
+          s.query[k] = new Date(f.get(k) + "+09:00").toISOString();
+        }
+      if (s.query.start && s.query.end && s.query.start >= s.query.end)
+        throw Error("종료 시각은 시작 시각보다 뒤여야 합니다.");
+      s.offset = 0;
+      s.selected = null;
+      await refresh();
+    }
+    if (form.id === "upload-form") {
+      if (s.busy) throw Error("진행 중인 작업이 있습니다.");
+      s.busy = true;
+      try {
+        const data = await payload();
+        $("#modal").close();
+        await job("upload", data);
+      } finally {
+        s.busy = false;
+      }
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+app.addEventListener("change", async (event) => {
+  try {
+    if (event.target.id === "profile") {
+      if (s.busy) {
+        event.target.value = s.profile.id;
+        throw Error("작업 완료 후 프로필을 바꾸세요.");
+      }
+      s.profile = s.profiles.find((p) => p.id === event.target.value);
+      s.query = {};
+      s.offset = 0;
+      s.selected = null;
+      s.flow = null;
+      await refresh();
+    }
+    if (event.target.id === "flow-identity") {
+      s.flow = await api(ep("flows") + "?identity=" + event.target.value);
+      render();
+    }
+    if (event.target.id === "log-file") {
+      $("#file-name").textContent = event.target.files[0]?.name || "";
+      $("#upload-submit").disabled = true;
+      $("#preview-result").innerHTML = "";
+      delete $("#preview-result").dataset.ready;
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+app.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches("tr[data-action]"))
+    e.target.click();
+});
+try {
+  s.profiles = await api("profiles");
+  s.profile = s.profiles[0] || null;
+  await refresh();
+} catch (e) {
+  app.innerHTML =
+    '<div class="boot">서버 연결을 확인하세요.<br>' + esc(e.message) + "</div>";
+}

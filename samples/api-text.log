@@ -1,0 +1,6 @@
+2026-12-08 09:10:00 INFO userId=42 sessionId=S1 GET /api/products status=200 Catalog loaded
+2026-12-08 09:10:05 ERROR userId=42 sessionId=S1 POST /api/orders status=500 Database connection failed
+    at OrderService.create(OrderService.java:42)
+    at OrderController.post(OrderController.java:18)
+2026-12-08 09:10:12 WARN userId=42 sessionId=S1 POST /api/orders status=409 Retry detected
+2026-12-08 09:10:18 INFO userId=42 sessionId=S1 POST /api/orders status=201 Order created
