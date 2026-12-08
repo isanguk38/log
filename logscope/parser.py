@@ -36,20 +36,36 @@ def get_field(obj, name):
         node = node.get(part)
     return node
 
-def parse(text, mapping=None, offset=540, limit=100000):
-    mapping = mapping or DEFAULT_MAPPING
-    groups = []
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if not line.strip(): continue
-        if line.lstrip().startswith('{') or STAMP.match(line.lstrip(' [')):
-            groups.append([line_no, line])
-        elif groups and (line.startswith((' ', '\t', 'Caused by:', 'Traceback', '...')) or re.match(r'^[\w.]+(?:Exception|Error):', line)):
-            groups[-1][1] += '\n' + line
+def event_groups(lines):
+    group = None
+    for line_no, line in enumerate(lines, 1):
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        starts_event = line.lstrip().startswith('{') or STAMP.match(line.lstrip(' ['))
+        continuation = line.startswith((' ', '\t', 'Caused by:', 'Traceback', '...')) or re.match(r'^[\w.]+(?:Exception|Error):', line)
+        if group and not starts_event and continuation:
+            group[1] += '\n' + line
         else:
-            groups.append([line_no, line])
-        if len(groups) > limit: raise ValueError(f'이벤트는 최대 {limit:,}개까지 지원합니다.')
-    events = []
-    for line_no, raw in groups:
+            if group:
+                yield group
+            group = [line_no, line]
+        if len(group[1]) > 1024 * 1024:
+            raise ValueError('단일 로그 이벤트는 최대 1MiB입니다.')
+    if group:
+        yield group
+
+def parse(text, mapping=None, offset=540, limit=100000):
+    rows = []
+    for event in parse_lines(text.splitlines(), mapping, offset):
+        if len(rows) >= limit:
+            raise ValueError(f'이벤트는 최대 {limit:,}개까지 지원합니다.')
+        rows.append(event)
+    return rows
+
+def parse_lines(lines, mapping=None, offset=540):
+    mapping = mapping or DEFAULT_MAPPING
+    for line_no, raw in event_groups(lines):
         raw = redact(raw)
         fields, problem = {}, None
         try:
@@ -79,10 +95,9 @@ def parse(text, mapping=None, offset=540, limit=100000):
             value = fields.get(key)
             return str(value).strip('"') if value is not None else ''
         message = val('message') or raw
-        events.append({'line': line_no, 'raw': raw, 'ts': stamp, 'error': problem,
+        yield {'line': line_no, 'raw': raw, 'ts': stamp, 'error': problem,
                        'level': val('level').upper(), 'message': message, 'template': template(message),
-                       **{key: val(key) for key in ('user', 'session', 'trace', 'request', 'ip', 'path', 'method', 'status', 'duration')}})
-    return events
+                       **{key: val(key) for key in ('user', 'session', 'trace', 'request', 'ip', 'path', 'method', 'status', 'duration')}}
 
 def suggest(text, preferred=None):
     preferred = preferred or DEFAULT_MAPPING

@@ -50,6 +50,15 @@ def handler(service):
                     self.send_header('X-Content-Type-Options', 'nosniff')
                     self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
                     self.end_headers(); self.wfile.write(body); return
+                parts = parsed.path.strip('/').split('/')
+                if method == 'POST' and len(parts) == 4 and parts[:2] == ['api', 'profiles'] and parts[3] == 'upload-stream':
+                    length = int(self.headers.get('Content-Length', 0))
+                    if not 0 < length <= 2 * 1024**3:
+                        return self.send_json({'error': '파일 크기는 1바이트에서 2GiB까지 지원합니다.'}, 413)
+                    if self.headers.get('Content-Type') != 'application/octet-stream':
+                        return self.send_json({'error': '바이너리 파일이 필요합니다.'}, 415)
+                    metadata = json.loads(self.headers.get('X-Upload-Metadata', '{}'))
+                    return self.send_json(service.upload_stream(parts[2], metadata, self.rfile, length))
                 body = {}
                 if method == 'POST':
                     size = int(self.headers.get('Content-Length', 0))

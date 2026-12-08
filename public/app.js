@@ -294,7 +294,7 @@ async function refresh() {
     api("profiles"),
     api(ep("events") + "?" + q),
     api(ep("overview")),
-    api(ep("patterns")),
+    ["incidents", "training"].includes(s.view) ? api(ep("patterns")) : Promise.resolve(s.patterns),
   ]);
   if (rev !== revision || s.profile?.id !== id) return;
   s.profiles = ps;
@@ -340,7 +340,7 @@ function modal(html) {
 function uploadDialog() {
   const c = config();
   modal(
-    `<h2>로그 업로드</h2><p class="dim">텍스트·JSONL · 최대 20MB / 100,000 이벤트</p><form id="upload-form"><label class="drop-zone">＋ 파일 선택<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson"></label><span id="file-name" class="dim"></span><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
+    `<h2>로그 업로드</h2><p class="dim">텍스트·JSONL · 최대 2GiB</p><form id="upload-form"><label class="drop-zone">＋ 파일 선택<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label><span id="file-name" class="dim"></span><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
       ["utf-8-sig", "UTF-8"],
       ["cp949", "CP949"],
       ["utf-16", "UTF-16"],
@@ -374,32 +374,48 @@ function uploadDialog() {
       )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div class="modal-actions"><button type="button" class="secondary" data-action="preview">미리보기 갱신</button><button type="submit" class="primary" id="upload-submit" disabled>확인 후 업로드</button></div></form>`,
   );
 }
-async function payload(suggest = false) {
-  const f = new FormData($("#upload-form")),
-    file = $("#log-file").files[0];
+const MAX_FILE_BYTES = 2 * 1024 ** 3;
+const PREVIEW_BYTES = 256 * 1024;
+
+function uploadSelection() {
+  const form = new FormData($("#upload-form"));
+  const file = $("#log-file").files[0];
   if (!file) throw Error("파일을 선택하세요.");
-  if (file.size > 20 * 1024 * 1024) throw Error("최대 20MB까지 지원합니다.");
-  const content = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result.split(",")[1]);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+  if (file.size > MAX_FILE_BYTES) throw Error("최대 2GiB까지 지원합니다.");
   return {
-    content,
-    name: file.name,
-    source: f.get("source"),
-    role: f.get("role"),
-    suggest,
-    config: {
-      encoding: f.get("encoding"),
-      offset: Number(f.get("offset")),
-      mapping: Object.fromEntries(
-        Object.keys(fields).map((k) => [k, f.get("map_" + k)]),
-      ),
+    file,
+    metadata: {
+      name: file.name,
+      source: form.get("source"),
+      role: form.get("role"),
+      config: {
+        encoding: form.get("encoding"),
+        offset: Number(form.get("offset")),
+        mapping: Object.fromEntries(Object.keys(fields).map((key) => [key, form.get("map_" + key)])),
+      },
     },
   };
 }
+
+async function payload(suggest) {
+  const { file, metadata } = uploadSelection();
+  const bytes = new Uint8Array(await file.slice(0, PREVIEW_BYTES).arrayBuffer());
+  let end = bytes.length;
+  if (file.size > end) {
+    const utf16 = metadata.config.encoding === "utf-16";
+    const bigEndian = utf16 && bytes[0] === 0xfe;
+    for (let index = end - (utf16 ? 2 : 1); index >= 0; index -= utf16 ? 2 : 1) {
+      if (utf16 ? bytes[index + Number(bigEndian)] === 10 && bytes[index + Number(!bigEndian)] === 0 : bytes[index] === 10) {
+        end = index + (utf16 ? 2 : 1);
+        break;
+      }
+    }
+  }
+  let binary = "";
+  for (const byte of bytes.subarray(0, end)) binary += String.fromCharCode(byte);
+  return { ...metadata, content: btoa(binary), suggest, sampled: file.size > PREVIEW_BYTES };
+}
+
 let previewRevision = 0;
 async function preview(detect = false) {
   const form = $("#upload-form");
@@ -416,7 +432,7 @@ async function preview(detect = false) {
       form.elements["map_" + key].value = value;
     const mapped = Object.entries(result.mapping).filter(([, value]) => value);
     output.innerHTML =
-      `<div class="preview-summary">${result.count}개 이벤트 · ${result.errors}개 해석 실패</div>
+      `<div class="preview-summary">${data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트 · ${result.errors}개 해석 실패</div>
        <div class="detected-fields">${mapped.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
        <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${date(row.ts, true)} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
     submit.disabled = !result.count;
@@ -428,9 +444,24 @@ async function preview(detect = false) {
       output.textContent = error.message;
   }
 }
+async function sendFile({ file, metadata }) {
+  const response = await fetch("/api/" + ep("upload-stream"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Upload-Metadata": JSON.stringify(metadata).replace(/[^\x20-\x7e]/g,
+        (character) => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0")),
+    },
+    body: file,
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || "파일 전송에 실패했습니다.");
+  return result;
+}
+
 async function job(path, body) {
   const id = s.profile.id,
-    result = await api(ep(path), body);
+    result = path === "upload-stream" ? await sendFile(body) : await api(ep(path), body);
   toast("백그라운드 작업을 시작했습니다.");
   for (;;) {
     await new Promise((r) => setTimeout(r, 600));
@@ -439,7 +470,8 @@ async function job(path, body) {
     if (!j) throw Error("작업 상태를 찾지 못했습니다. 학습 센터를 확인하세요.");
     if (s.profile.id === id) {
       s.overview = overview;
-      await refresh();
+      if (j.status === "succeeded" || j.status === "failed") await refresh();
+      else render();
     }
     if (j.status === "failed") throw Error(j.error);
     if (j.status === "succeeded") {
@@ -627,6 +659,7 @@ app.addEventListener("submit", async (event) => {
       const p = await api("profiles", { name: new FormData(form).get("name") });
       s.profiles = await api("profiles");
       s.profile = s.profiles.find((v) => v.id === p.id);
+      s.patterns = [];
       s.query = {};
       s.offset = 0;
       s.selected = null;
@@ -651,9 +684,10 @@ app.addEventListener("submit", async (event) => {
       if (s.busy) throw Error("진행 중인 작업이 있습니다.");
       s.busy = true;
       try {
-        const data = await payload();
+        const data = uploadSelection();
         $("#modal").close();
-        await job("upload", data);
+        toast("로그 파일을 전송하는 중입니다.");
+        await job("upload-stream", data);
       } finally {
         s.busy = false;
       }
@@ -674,6 +708,7 @@ app.addEventListener("change", async (event) => {
       s.offset = 0;
       s.selected = null;
       s.flow = null;
+      s.patterns = [];
       await refresh();
     }
     if (event.target.id === "flow-identity") {

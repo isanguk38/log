@@ -1,3 +1,5 @@
+import tempfile
+from contextlib import nullcontext
 import base64
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +10,7 @@ import json
 from pathlib import Path
 import sqlite3
 import uuid
-from .parser import parse, suggest, DEFAULT_MAPPING, rule
+from .parser import parse, parse_lines, suggest, DEFAULT_MAPPING, rule
 from .model import train, predict, evaluate, LABELS
 
 def uid(): return uuid.uuid4().hex
@@ -118,21 +120,63 @@ class Service:
         self.profile(profile)
         content, text = self.decode(data)
         config = self.validate_config(data['config']); digest = hashlib.sha256(content).hexdigest()
+        return self.import_events(profile, data, config, digest,
+                                  lambda: nullcontext(iter(text.splitlines())))
+
+    def upload_stream(self, profile, data, stream, length):
+        self.profile(profile)
+        config = self.validate_config(data['config'])
+        digest = hashlib.sha256()
+        staged = tempfile.TemporaryFile(mode='w+b', dir=self.directory)
+        try:
+            remaining = length
+            while remaining:
+                chunk = stream.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise ValueError('파일 전송이 중단되었습니다.')
+                staged.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            staged.seek(0)
+            import io
+            return self.import_events(profile, data, config, digest.hexdigest(),
+                                      lambda: io.TextIOWrapper(staged, encoding=config['encoding']),
+                                      cleanup=staged.close)
+        except BaseException:
+            staged.close()
+            raise
+
+    def import_events(self, profile, data, config, digest, open_lines, cleanup=lambda: None):
         def task(job):
-            with self.db() as db: duplicate = db.execute('SELECT id FROM uploads WHERE profile=? AND hash=?', (profile, digest)).fetchone()
-            if duplicate: return {'duplicate': True, 'upload': duplicate['id'], 'message': '동일한 파일이 이미 있습니다. 중복 저장하지 않았습니다.'}
-            rows = parse(text, config.get('mapping'), config.get('offset', 540))
-            if not rows: raise ValueError('비어 있는 파일입니다.')
-            upload = uid(); errors = sum(bool(e['error']) for e in rows)
-            with self.db() as db:
-                db.execute('INSERT INTO uploads VALUES(?,?,?,?,?,?,?,?,?,?)', (upload, profile, str(data.get('name', 'logs'))[:200], digest, str(data.get('source', 'server-1'))[:100], 'evaluation' if data.get('role') == 'evaluation' else 'training', now(), len(rows), errors, dump(config)))
-                for i, event in enumerate(rows):
-                    db.execute('INSERT INTO events VALUES(?,?,?,?,?,?,?)', (uid(), profile, upload, event['ts'], event['line'], event['template'], dump(event)))
-            self.config(profile, config)
-            self.progress(job, 50)
-            p = self.profile(profile)
-            run = self.analyze(profile, p['active_model'], job)
-            return {'upload': upload, 'count': len(rows), 'errors': errors, 'run': run}
+            try:
+                with self.db() as db:
+                    duplicate = db.execute('SELECT id FROM uploads WHERE profile=? AND hash=?', (profile, digest)).fetchone()
+                    if duplicate:
+                        return {'duplicate': True, 'upload': duplicate['id'], 'message': '동일한 파일이 이미 있습니다.'}
+                upload = uid()
+                count = errors = 0
+                with open_lines() as lines, self.db() as db:
+                    db.execute('INSERT INTO uploads VALUES(?,?,?,?,?,?,?,?,?,?)',
+                               (upload, profile, str(data.get('name', 'logs'))[:200], digest,
+                                str(data.get('source', 'server-1'))[:100],
+                                'evaluation' if data.get('role') == 'evaluation' else 'training',
+                                now(), 0, 0, dump(config)))
+                    def records():
+                        nonlocal count, errors
+                        for event in parse_lines(iter(lambda: lines.readline(1024 * 1024 + 1), '') if hasattr(lines, 'readline') else lines, config['mapping'], config['offset']):
+                            count += 1
+                            errors += bool(event['error'])
+                            yield (uid(), profile, upload, event['ts'], event['line'], event['template'], dump(event))
+                    db.executemany('INSERT INTO events VALUES(?,?,?,?,?,?,?)', records())
+                    if not count:
+                        raise ValueError('비어 있는 파일입니다.')
+                    db.execute('UPDATE uploads SET count=?, errors=? WHERE id=?', (count, errors, upload))
+                    db.execute('UPDATE profiles SET config=? WHERE id=?', (dump(config), profile))
+                self.progress(job, 50)
+                run = self.analyze(profile, self.profile(profile)['active_model'], job)
+                return {'upload': upload, 'count': count, 'errors': errors, 'run': run}
+            finally:
+                cleanup()
         return self.job(profile, 'upload', task)
 
     def data(self, profile):
@@ -143,30 +187,51 @@ class Service:
             return [{**json.loads(row['body']), 'id': row['id'], 'upload': row['upload'], 'filename': row['filename'], 'source': row['source'], 'role': row['role'], 'label': row['label']} for row in records]
 
     def annotated(self, profile):
-        rows = self.data(profile); p = self.profile(profile)
-        with self.db() as db: predictions = {r['event']: dict(r) for r in db.execute('SELECT * FROM predictions WHERE run=?', (p['active_run'],))}
-        for row in rows:
-            pred = predictions.get(row['id'])
-            if pred: row.update({k: pred[k] for k in ('severity', 'score', 'reason')})
-            else:
-                severity, reason = rule(row); row.update(severity=severity, reason=reason, score=None)
-        return rows
+        return list(self.iter_annotated(profile))
+
+    def iter_annotated(self, profile):
+        run = self.profile(profile)['active_run']
+        with self.db() as db:
+            records = db.execute("""SELECT e.id, e.upload, e.body, u.name filename, u.source, u.role,
+                l.label, p.severity, p.score, p.reason
+                FROM events e JOIN uploads u ON e.upload=u.id
+                LEFT JOIN labels l ON e.id=l.event
+                LEFT JOIN predictions p ON p.event=e.id AND p.run=?
+                WHERE e.profile=? ORDER BY e.ts,e.upload,e.line""", (run, profile))
+            for record in records:
+                row = json.loads(record['body'])
+                row.update({key: record[key] for key in ('id','upload','filename','source','role','label','severity','score','reason')})
+                if row['severity'] is None:
+                    row['severity'], row['reason'] = rule(row)
+                yield row
 
     def events(self, profile, query):
-        rows = self.annotated(profile)
         for key in ('start', 'end'):
             if query.get(key):
                 from .parser import utc_time
                 query[key] = utc_time(query[key], 0)
         def matches(e):
             return (not query.get('q') or query['q'].lower() in e['raw'].lower()) and (not query.get('exclude') or query['exclude'].lower() not in e['raw'].lower()) and (not query.get('severity') or e['severity'] == query['severity']) and (not query.get('level') or e['level'] == query['level']) and (not query.get('source') or e['source'] == query['source']) and (not query.get('path') or query['path'].lower() in e['path'].lower()) and (not query.get('identity') or any(query['identity'] == e[k] for k in ('user','session','trace','request','ip'))) and (not query.get('status') or e['status'] == query['status']) and (not query.get('review') or (bool(e['label']) if query['review'] == 'done' else not e['label'])) and (not query.get('start') or (e['ts'] and e['ts'] >= query['start'])) and (not query.get('end') or (e['ts'] and e['ts'] < query['end'])) and (not query.get('template') or e['template'] == query['template'])
-        filtered = [r for r in rows if matches(r)]
         buckets = defaultdict(Counter)
-        for row in filtered:
-            if row['ts']: buckets[row['ts'][:16]][row['severity']] += 1
-        counts = Counter(r['severity'] for r in filtered)
-        offset = max(0, int(query.get('offset', 0))); limit = min(200, max(1, int(query.get('limit', 60))))
-        return {'total': len(filtered), 'rows': filtered[offset:offset + limit], 'counts': dict(counts), 'buckets': [{'time': k, **v} for k, v in sorted(buckets.items())], 'sources': sorted(set(r['source'] for r in rows)), 'run': self.profile(profile)['active_run']}
+        counts = Counter()
+        sources = set()
+        page = []
+        total = 0
+        offset = max(0, int(query.get('offset', 0)))
+        limit = min(200, max(1, int(query.get('limit', 60))))
+        for row in self.iter_annotated(profile):
+            sources.add(row['source'])
+            if not matches(row):
+                continue
+            if offset <= total < offset + limit:
+                page.append(row)
+            total += 1
+            counts[row['severity']] += 1
+            if row['ts']:
+                buckets[row['ts'][:16]][row['severity']] += 1
+        return {'total': total, 'rows': page, 'counts': dict(counts),
+                'buckets': [{'time': k, **v} for k, v in sorted(buckets.items())],
+                'sources': sorted(sources), 'run': self.profile(profile)['active_run']}
 
     def label(self, profile, data):
         self.profile(profile)
@@ -219,17 +284,21 @@ class Service:
                 m = db.execute('SELECT artifact FROM models WHERE profile=? AND id=?', (profile, model)).fetchone()
                 if not m: raise ValueError('이 프로필의 모델이 아닙니다.')
                 artifact = json.loads(m['artifact'])
-        rows = self.data(profile); run = uid(); output = []
-        for row in rows:
-            if artifact and not row['error']:
-                severity, score, reason = predict(artifact, row)
-                reason = 'CPU 학습 모델 · ' + reason
-            else: severity, reason = rule(row); score = None
-            output.append((run, row['id'], severity, score, reason))
-        # Atomic activation: existing result remains visible until all predictions are stored.
+        run = uid()
         with self.db() as db:
-            db.execute('INSERT INTO runs VALUES(?,?,?,?,?)', (run, profile, model, now(), len(rows)))
-            db.executemany('INSERT INTO predictions VALUES(?,?,?,?,?)', output)
+            count = db.execute('SELECT count(*) FROM events WHERE profile=?', (profile,)).fetchone()[0]
+            db.execute('INSERT INTO runs VALUES(?,?,?,?,?)', (run, profile, model, now(), count))
+            def predictions():
+                for record in db.execute('SELECT id,body FROM events WHERE profile=?', (profile,)):
+                    row = json.loads(record['body'])
+                    if artifact and not row['error']:
+                        severity, score, reason = predict(artifact, row)
+                        reason = 'CPU 학습 모델 · ' + reason
+                    else:
+                        severity, reason = rule(row)
+                        score = None
+                    yield (run, record['id'], severity, score, reason)
+            db.executemany('INSERT INTO predictions VALUES(?,?,?,?,?)', predictions())
             db.execute('UPDATE profiles SET active_model=?,active_run=? WHERE id=?', (model, run, profile))
         return run
 
@@ -247,7 +316,7 @@ class Service:
 
     def patterns(self, profile):
         groups = {}
-        for e in self.annotated(profile):
+        for e in self.iter_annotated(profile):
             key = (e['template'], e['severity'])
             group = groups.setdefault(key, {'template': e['template'], 'severity': e['severity'], 'count': 0, 'first': e['ts'], 'last': e['ts'], 'event': e, 'reviewed': 0})
             group['count'] += 1; group['reviewed'] += bool(e['label'])
@@ -277,10 +346,18 @@ class Service:
         return {'groups': sorted(result, key=lambda g:g['first'], reverse=True)[:200], 'total_groups': len(result), 'missing': missing, 'identity': identity, 'transitions': [{'from':a,'to':b,'count':n} for (a,b),n in transitions.most_common(30)]}
 
     def context(self, profile, event):
-        rows = self.annotated(profile)
-        index = next((i for i,e in enumerate(rows) if e['id']==event), None)
-        if index is None: raise ValueError('이 프로필의 로그가 아닙니다.')
-        target = rows[index]
-        same = sorted((e for e in rows if e['upload']==target['upload']), key=lambda e:e['line'])
-        index = next(i for i,e in enumerate(same) if e['id']==event)
-        return same[max(0,index-3):index+4]
+        run = self.profile(profile)['active_run']
+        with self.db() as db:
+            target = db.execute('SELECT upload,line FROM events WHERE id=? AND profile=?', (event, profile)).fetchone()
+            if target is None:
+                raise ValueError('이 프로필의 로그가 아닙니다.')
+            result = []
+            for comparison, order, size in (('<', 'DESC', 3), ('>=', 'ASC', 4)):
+                rows = db.execute(f"""SELECT e.id,e.body,u.name filename,u.source,u.role,l.label,p.severity,p.score,p.reason
+                    FROM events e JOIN uploads u ON e.upload=u.id LEFT JOIN labels l ON l.event=e.id
+                    LEFT JOIN predictions p ON p.event=e.id AND p.run=?
+                    WHERE e.upload=? AND e.line {comparison} ? ORDER BY e.line {order} LIMIT ?""",
+                    (run, target['upload'], target['line'], size)).fetchall()
+                for row in reversed(rows) if order == 'DESC' else rows:
+                    result.append(json.loads(row['body']) | {key: row[key] for key in row.keys() if key != 'body'} | {'upload': target['upload']})
+            return result
