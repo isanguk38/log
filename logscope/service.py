@@ -1,4 +1,7 @@
 import tempfile
+import io
+import os
+import stat
 from threading import Lock
 from contextlib import nullcontext
 import base64
@@ -17,6 +20,31 @@ from .model import train, predict, evaluate, LABELS
 def uid(): return uuid.uuid4().hex
 def now(): return datetime.now(timezone.utc).isoformat()
 def dump(value): return json.dumps(value, ensure_ascii=False)
+
+class FilePrefix(io.RawIOBase):
+    """Read only bytes present when the file was opened, even as it grows."""
+    def __init__(self, file, size):
+        self.file = file
+        self.remaining = size
+        self.digest = hashlib.sha256()
+
+    def readable(self):
+        return True
+
+    def tell(self):
+        return self.file.tell()
+
+    def readinto(self, target):
+        if not self.remaining:
+            return 0
+        data = self.file.read(min(len(target), self.remaining))
+        if not data:
+            raise ValueError('읽는 동안 로그 파일이 잘렸습니다.')
+        target[:len(data)] = data
+        self.remaining -= len(data)
+        self.digest.update(data)
+        return len(data)
+
 
 class Service:
     def __init__(self, directory):
@@ -115,10 +143,67 @@ class Service:
     def preview(self, profile, data):
         self.profile(profile)
         _, text = self.decode(data)
+        return self.preview_text(text, data)
+
+    def preview_text(self, text, data):
         config = self.validate_config(data['config'])
         mapping = suggest(text, config['mapping']) if data.get('suggest') else config['mapping']
         rows = parse(text, mapping, config.get('offset', 540))
         return {'mapping': mapping, 'count': len(rows), 'errors': sum(bool(e['error']) for e in rows), 'undated': sum(not e['ts'] and not e['error'] for e in rows), 'rows': rows[:8]}
+
+    @contextmanager
+    def local_file(self, data):
+        path = Path(str(data.get('path', '')).strip().strip('"'))
+        if not path.is_absolute() or path.suffix.lower() not in ('.log', '.out', '.txt', '.jsonl', '.ndjson', '.json'):
+            raise ValueError('지원하는 로그 파일의 전체 경로를 입력하세요.')
+        if str(path).startswith(('\\\\', '//')) or not path.is_file():
+            raise ValueError('이 PC의 로그 파일을 찾을 수 없습니다.')
+        with path.open('rb') as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 2 * 1024**3:
+                raise ValueError('1바이트~2GiB의 일반 파일을 선택하세요.')
+            yield path, file, info.st_size
+
+    def preview_local(self, profile, data):
+        self.profile(profile)
+        config = self.validate_config(data['config'])
+        with self.local_file(data) as (_, file, size):
+            cap = 256 * 1024
+            # Incremental decoding ignores an incomplete character at the sample boundary.
+            import codecs
+            decoder = codecs.getincrementaldecoder(config['encoding'])()
+            text = decoder.decode(file.read(cap), final=size <= cap)
+            if size > cap:
+                text = text.rpartition('\n')[0]
+        return self.preview_text(text, data) | {'sampled': size > cap}
+
+    def import_local(self, profile, data):
+        config = self.validate_config(data['config'])
+        with self.local_file(data):
+            pass
+
+        def task(job):
+            self.report_progress(job, 1, "로컬 파일 확인 중", 0)
+            with self.local_file(data) as (path, file, size):
+                prefix = FilePrefix(file, size)
+                with io.BufferedReader(prefix) as reader:
+                    while reader.read(1024 * 1024):
+                        percent = min(9, 1 + 8 * file.tell() // size)
+                        self.report_progress(job, percent, "로컬 파일 확인 중", 0)
+                digest = prefix.digest.hexdigest()
+                file.seek(0)
+
+                @contextmanager
+                def open_lines():
+                    parsed = FilePrefix(file, size)
+                    with io.TextIOWrapper(io.BufferedReader(parsed), encoding=config['encoding']) as lines:
+                        yield lines
+                        if parsed.digest.hexdigest() != digest:
+                            raise ValueError('읽는 동안 파일 내용이 바뀌었습니다. 다시 불러오세요.')
+
+                return self.import_events(profile, data | {'name': path.name}, config,
+                                          digest, open_lines, size=size, running_job=job)
+        return self.job(profile, 'upload', task)
 
     def job(self, profile, kind, task):
         job = uid()
@@ -180,7 +265,7 @@ class Service:
             staged.close()
             raise
 
-    def import_events(self, profile, data, config, digest, open_lines, cleanup=lambda: None, size=None):
+    def import_events(self, profile, data, config, digest, open_lines, cleanup=lambda: None, size=None, running_job=None):
         def task(job):
             try:
                 with self.db() as db:
@@ -189,8 +274,9 @@ class Service:
                         return {'duplicate': True, 'upload': duplicate['id'], 'message': '동일한 파일이 이미 있습니다.'}
                 upload = uid()
                 count = errors = 0
-                self.report_progress(job, 1, "저장 중", 0)
-                with open_lines() as lines, self.db() as db:
+                start = 10 if running_job else 1
+                self.report_progress(job, start, "저장 중", 0)
+                with self.db() as db, open_lines() as lines:
                     db.execute('INSERT INTO uploads VALUES(?,?,?,?,?,?,?,?,?,?)',
                                (upload, profile, str(data.get('name', 'logs'))[:200], digest,
                                 str(data.get('source', 'server-1'))[:100],
@@ -202,7 +288,7 @@ class Service:
                             count += 1
                             errors += bool(event['error'])
                             if count % 1024 == 0:
-                                percent = min(49, 1 + 48 * lines.buffer.tell() // size) if size else 1
+                                percent = min(49, start + (49 - start) * lines.buffer.tell() // size) if size else start
                                 self.report_progress(job, percent, "저장 중", count)
                             yield (uid(), profile, upload, event['ts'], event['line'], event['template'], dump(event))
                     db.executemany('INSERT INTO events VALUES(?,?,?,?,?,?,?)', records())
@@ -215,7 +301,7 @@ class Service:
                 return {'upload': upload, 'count': count, 'errors': errors, 'run': run}
             finally:
                 cleanup()
-        return self.job(profile, 'upload', task)
+        return task(running_job) if running_job else self.job(profile, 'upload', task)
 
     def data(self, profile):
         self.profile(profile)

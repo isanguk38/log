@@ -117,7 +117,7 @@ function render() {
     <div class="sidebar-help">${s.profile ? '<button class="text-button" data-action="manage-profile">프로필 관리</button>' : ""}<button class="text-button" data-action="help">사용 안내</button></div>
   </aside>
   <main><div class="content workspace workspace-${s.view}">
-    <section class="page-heading"><h1>${names[s.view]}</h1>${s.profile ? '<button class="primary" data-action="upload">＋ 로그 업로드</button>' : ""}</section>
+    <section class="page-heading"><h1>${names[s.view]}</h1>${s.profile ? '<button class="primary" data-action="upload">＋ 로그 불러오기</button>' : ""}</section>
     ${s.profile ? statusStrip() : ""}
     ${!s.profile ? welcome() : { explorer, incidents, flows, training }[s.view]()}
   </div></main><dialog id="modal" aria-labelledby="dialog-title"></dialog>`;
@@ -140,7 +140,7 @@ function statusStrip() {
 }
 function welcome() {
   const action = s.profile ? "upload" : "new-profile";
-  return `<section class="empty card"><h2>${s.profile ? "업로드한 로그가 없습니다" : "분석 프로필이 없습니다"}</h2><div><button class="primary" data-action="${action}">${s.profile ? "로그 업로드" : "프로필 만들기"}</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
+  return `<section class="empty card"><h2>${s.profile ? "업로드한 로그가 없습니다" : "분석 프로필이 없습니다"}</h2><div><button class="primary" data-action="${action}">${s.profile ? "로그 불러오기" : "프로필 만들기"}</button><button class="secondary" data-action="demo">샘플 로그 열기</button></div></section>`;
 
 }
 function stats() {
@@ -224,6 +224,7 @@ function filters() {
 }
 function explorer() {
   if (!Number(s.profile.event_count)) return welcome();
+  if (!s.result) return '<p class="dim" role="status">로그를 불러오는 중…</p>';
   const r = s.result;
   return `<div class="explorer-tools">${filters()}${appliedFilters()}${stats()}${chart()}</div><div class="explorer-layout ${s.selected ? "has-detail" : ""}"><section class="card log-table"><div class="table-scroll"><table><thead><tr><th>시각 · KST</th><th>심각도 / 원본</th><th>메시지</th><th>서버</th></tr></thead><tbody>${r.rows.map((e) => `<tr tabindex="0" data-severity="${e.severity}" data-action="select" data-id="${e.id}" class="${s.selected?.id === e.id ? "selected" : ""}"><td class="mono">${esc(eventTime(e))}<small>${e.ts ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date(e.ts)) : e.clock ? "날짜 없음" : ""}</small></td><td>${badge(e.severity)}<small>${esc(e.level || "—")}${e.label ? " · 검토 완료" : ""}</small></td><td><div class="message-cell">${highlightMessage(e.message)}</div><small>${esc([e.method, e.path, e.user ? "user:" + e.user : ""].filter(Boolean).join(" "))}</small></td><td><span class="source-tag">${esc(e.source)}</span></td></tr>`).join("") || '<tr><td colspan="4" class="no-results">조건에 맞는 로그가 없습니다.</td></tr>'}</tbody></table></div><div class="pagination"><span>${r.total ? s.offset + 1 : 0}–${Math.min(s.offset + 60, r.total)} / ${r.total.toLocaleString()}개 로그</span><div><button class="secondary small" data-action="page" data-dir="-1" ${s.offset === 0 ? "disabled" : ""}>이전</button><button class="secondary small" data-action="page" data-dir="1" ${s.offset + 60 >= r.total ? "disabled" : ""}>다음</button></div></div></section>${s.selected ? detail() : ""}</div>`;
 }
@@ -382,7 +383,7 @@ function modal(html) {
 function uploadDialog() {
   const c = config();
   modal(
-    `<h2>로그 업로드</h2><p class="dim">텍스트·JSONL · 최대 2GiB</p><form id="upload-form"><label class="drop-zone">＋ 파일 선택<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label><span id="file-name" class="dim"></span><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
+    `<h2>로그 불러오기</h2><form id="upload-form"><div class="local-path-row"><label>이 PC의 로그 파일 경로<input id="log-path" name="path" placeholder="C:\\logs\\catalina.out" spellcheck="false"></label><button type="button" class="secondary" data-action="preview">경로 확인</button></div><details class="mapping-details"><summary>파일로 업로드</summary><label class="drop-zone">텍스트·JSONL · 최대 2GiB<input id="log-file" type="file" accept=".log,.txt,.jsonl,.json,.ndjson,.out"></label></details><div id="preview-result" aria-live="polite"></div><div class="form-grid"><label>서버 이름<input name="source" value="server-1" required maxlength="100"></label><label>데이터 용도<select name="role"><option value="training">분석·학습용</option><option value="evaluation">독립 평가용 · 학습 제외</option></select></label><label>인코딩<select name="encoding">${[
       ["utf-8-sig", "UTF-8"],
       ["cp949", "CP949"],
       ["utf-16", "UTF-16"],
@@ -413,7 +414,7 @@ function uploadDialog() {
       )
       .join(
         "",
-      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div class="modal-actions"><button type="button" class="secondary" data-action="preview">미리보기 갱신</button><button type="submit" class="primary" id="upload-submit" disabled>확인 후 업로드</button></div></form>`,
+      )}</div><p class="footnote">텍스트는 ISO 날짜·시간, 레벨, key=value 형식을 지원합니다. uuid 후보가 사용자 ID인지는 확인이 필요합니다.</p></details><div class="modal-actions"><button type="button" class="secondary" data-action="preview">미리보기 갱신</button><button type="submit" class="primary" id="upload-submit" disabled>불러오기</button></div></form>`,
   );
 }
 const MAX_FILE_BYTES = 2 * 1024 ** 3;
@@ -422,12 +423,14 @@ const PREVIEW_BYTES = 256 * 1024;
 function uploadSelection() {
   const form = new FormData($("#upload-form"));
   const file = $("#log-file").files[0];
-  if (!file) throw Error("파일을 선택하세요.");
-  if (file.size > MAX_FILE_BYTES) throw Error("최대 2GiB까지 지원합니다.");
+  const path = String(form.get("path") || "").trim();
+  if (!path && !file) throw Error("파일 경로를 입력하거나 파일을 선택하세요.");
+  if (!path && file.size > MAX_FILE_BYTES) throw Error("최대 2GiB까지 지원합니다.");
   return {
     file,
+    path,
     metadata: {
-      name: file.name,
+      name: file?.name,
       source: form.get("source"),
       role: form.get("role"),
       config: {
@@ -467,8 +470,9 @@ async function preview(detect = false) {
   submit.disabled = true;
   output.textContent = "로그 형식 확인 중…";
   try {
-    const data = await payload(detect);
-    const result = await api(ep("preview"), data);
+    const selection = uploadSelection();
+    const data = selection.path ? { ...selection.metadata, path: selection.path, suggest: detect } : await payload(detect);
+    const result = await api(ep(selection.path ? "preview-local" : "preview"), data);
     if (!form.isConnected || revision !== previewRevision) return;
     const detected = [];
     for (const [key, value] of Object.entries(result.mapping)) {
@@ -481,7 +485,7 @@ async function preview(detect = false) {
       if (value || extracted) detected.push([key, value || "자동 추출"]);
     }
     output.innerHTML =
-      `<div class="preview-summary">${data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트${result.undated ? ` · 날짜 미확정 ${result.undated}개` : ""}${result.errors ? ` · 해석 실패 ${result.errors}개` : ""}</div>
+      `<div class="preview-summary">${result.sampled || data.sampled ? "파일 앞부분 · " : ""}${result.count}개 이벤트${result.undated ? ` · 날짜 미확정 ${result.undated}개` : ""}${result.errors ? ` · 해석 실패 ${result.errors}개` : ""}</div>
        <div class="detected-fields">${detected.map(([key, value]) => `<span>${fields[key]} <code>${esc(value)}</code></span>`).join("")}</div>
        <div class="preview-rows">${result.rows.slice(0, 3).map((row) => `<div><span>${esc(eventTime(row, true))} · ${esc(row.level)} ${row.user ? " · 사용자 " + esc(row.user) : ""}</span><code>${esc(row.message)}</code>${row.error ? `<b class="error-text">${esc(row.error)}</b>` : ""}</div>`).join("")}</div>`;
     if (result.undated) {
@@ -636,7 +640,7 @@ app.addEventListener("click", async (event) => {
     if (a === "preview") {
       b.disabled = true;
       try {
-        await preview();
+        await preview(b.textContent === "경로 확인");
       } finally {
         b.disabled = false;
       }
@@ -787,8 +791,12 @@ app.addEventListener("submit", async (event) => {
       try {
         const data = uploadSelection();
         $("#modal").close();
-        toast("로그 파일을 전송하는 중입니다.");
-        await job("upload-stream", data);
+        if (data.path) {
+          await job("import-local", { ...data.metadata, path: data.path });
+        } else {
+          toast("로그 파일을 전송하는 중입니다.");
+          await job("upload-stream", data);
+        }
       } finally {
         s.busy = false;
       }
@@ -817,12 +825,12 @@ app.addEventListener("change", async (event) => {
       render();
     }
     if (event.target.id === "log-file") {
-      $("#file-name").textContent = event.target.files[0]?.name || "";
+      if (event.target.files.length) $("#log-path").value = "";
       $("#upload-submit").disabled = true;
       $("#preview-result").innerHTML = "";
       ++previewRevision;
       if (event.target.files.length) await preview(true);
-    } else if (event.target.form?.id === "upload-form" && ["encoding", "offset"].includes(event.target.name) && $("#log-file").files.length) {
+    } else if (event.target.form?.id === "upload-form" && ["encoding", "offset"].includes(event.target.name) && ($("#log-file").files.length || $("#log-path").value.trim())) {
       await preview(event.target.name === "encoding");
     }
   } catch (e) {
@@ -830,6 +838,13 @@ app.addEventListener("change", async (event) => {
   }
 });
 app.addEventListener("input", (event) => {
+  if (event.target.id === "log-path") {
+    if (event.target.value.trim()) $("#log-file").value = "";
+    ++previewRevision;
+    $("#upload-submit").disabled = true;
+    $("#preview-result").textContent = "";
+    return;
+  }
   if (event.target.form?.id !== "upload-form" || !event.target.name.startsWith("map_")) return;
   ++previewRevision;
   $("#upload-submit").disabled = true;
@@ -848,6 +863,7 @@ app.addEventListener("keydown", (e) => {
 try {
   s.profiles = await api("profiles");
   s.profile = s.profiles[0] || null;
+  render();
   await refresh();
 } catch (e) {
   app.innerHTML =

@@ -1746,3 +1746,7 @@ main { margin-left: var(--sidebar-width); }
   .explorer-layout .detail { max-height: 55dvh; border-left: 0; }
   .pattern-row { grid-template-columns: auto 1fr; }
 }
+
+.local-path-row { display: flex; align-items: end; gap: 8px; }
+.local-path-row label { flex: 1; min-width: 0; }
+.local-path-row button { white-space: nowrap; }

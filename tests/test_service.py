@@ -114,6 +114,16 @@ class ServiceTests(unittest.TestCase):
             for table in ('uploads', 'events', 'models', 'runs', 'predictions', 'labels', 'label_audit', 'jobs'):
                 self.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
 
+    def test_local_file_preview_import_and_duplicate(self):
+        path = Path(self.tmp.name) / 'sample.out'
+        path.write_text('23:53:01:097 DEBUG local file example\n', encoding='utf-8')
+        metadata = {'path': str(path), 'config': {'encoding': 'utf-8-sig'}}
+        preview = self.service.preview_local(self.profile, metadata)
+        self.assertEqual(preview['rows'][0]['clock'], '23:53:01.097')
+        self.assertEqual(self.wait(self.service.import_local(self.profile, metadata))['count'], 1)
+        self.assertTrue(self.wait(self.service.import_local(self.profile, metadata))['duplicate'])
+        self.assertEqual(self.service.events(self.profile, {'q': 'local file'})['total'], 1)
+
     def test_user_gap_split_and_request_not_user(self):
         raw='\n'.join(json.dumps({'timestamp':t,'message':'ok','level':'INFO','userId':'42','requestId':r,'path':'/api/check'}) for t,r in [('2026-12-08T00:00:00Z','a'),('2026-12-08T00:31:00Z','b')])
         self.upload(raw)
